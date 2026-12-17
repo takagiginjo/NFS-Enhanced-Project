@@ -398,6 +398,9 @@ float4 T_GetFinalColor() {
 
   x = lerp(GetLuminance(x).xxx, x, SI.saturation);
   x = (x - 0.5) * SI.contrast + 0.5;
+  // Gentle shadow toe after native LUT and matrix, without lifting absolute black.
+  float lum = saturate(GetLuminance(x));
+  x += 0.12 * max(x, 0.0) * (1.0 - lum) * (1.0 - lum);
   x *= float3(1 + 0.15 * SI.tint, 1, 1 - 0.15 * SI.tint);
   return float4(saturate(x), 0);
 }

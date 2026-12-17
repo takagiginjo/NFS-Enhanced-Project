@@ -108,17 +108,17 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .key = "exposure", .binding = &shader_injection.exposure,
-        .default_value = 0.0f, .label = "Exposure EV", .section = "Enhanced",
+        .default_value = 0.10f, .label = "Exposure EV", .section = "Enhanced",
         .tooltip = "Exposure compensation before tonemap", .min = -2.0f, .max = 2.0f,
     },
     new renodx::utils::settings::Setting{
         .key = "saturation", .binding = &shader_injection.saturation,
-        .default_value = 1.0f, .label = "Saturation", .section = "Enhanced",
+        .default_value = 0.98f, .label = "Saturation", .section = "Enhanced",
         .tooltip = "Scene saturation", .min = 0.0f, .max = 2.0f,
     },
     new renodx::utils::settings::Setting{
         .key = "contrast", .binding = &shader_injection.contrast,
-        .default_value = 1.0f, .label = "Contrast", .section = "Enhanced",
+        .default_value = 0.92f, .label = "Contrast", .section = "Enhanced",
         .tooltip = "Scene contrast", .min = 0.5f, .max = 1.5f,
     },
     new renodx::utils::settings::Setting{
@@ -128,7 +128,7 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .key = "lut_strength", .binding = &shader_injection.lut_strength,
-        .default_value = 1.0f, .label = "LUT Strength", .section = "Enhanced",
+        .default_value = 0.80f, .label = "LUT Strength", .section = "Enhanced",
         .tooltip = "Native LUT blend", .min = 0.0f, .max = 1.0f,
     },
     new renodx::utils::settings::Setting{
@@ -174,11 +174,11 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .key = "bloom_radius", .binding = &shader_injection.bloom_radius,
-        .default_value = 2.0f, .label = "Bloom Radius", .section = "Bloom", .min = 0.0f, .max = 12.0f, .format = "%.2f",
+        .default_value = 1.50f, .label = "Bloom Radius", .section = "Bloom", .min = 0.0f, .max = 12.0f, .format = "%.2f",
     },
     new renodx::utils::settings::Setting{
         .key = "bloom_softness", .binding = &shader_injection.bloom_softness,
-        .default_value = 0.0f, .label = "Bloom Softness", .section = "Bloom", .min = 0.0f, .max = 1.0f, .format = "%.2f",
+        .default_value = 0.25f, .label = "Bloom Softness", .section = "Bloom", .min = 0.0f, .max = 1.0f, .format = "%.2f",
     },
     new renodx::utils::settings::Setting{
         .key = "bloom_saturation", .binding = &shader_injection.bloom_saturation,
@@ -186,7 +186,7 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .key = "bloom_threshold", .binding = &shader_injection.bloom_threshold,
-        .default_value = 0.0f, .label = "Bloom Texture Threshold", .section = "Bloom", .min = 0.0f, .max = 1.0f, .format = "%.2f",
+        .default_value = 0.05f, .label = "Bloom Texture Threshold", .section = "Bloom", .min = 0.0f, .max = 1.0f, .format = "%.2f",
     },
     new renodx::utils::settings::Setting{
         .key = "ca_pixels", .binding = &shader_injection.ca_pixels,
@@ -194,7 +194,7 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .key = "ca_power", .binding = &shader_injection.ca_power,
-        .default_value = 2.0f, .label = "Radial Falloff", .section = "Chromatic Aberration", .min = 1.0f, .max = 4.0f, .format = "%.2f",
+        .default_value = 2.80f, .label = "Radial Falloff", .section = "Chromatic Aberration", .min = 1.0f, .max = 4.0f, .format = "%.2f",
     },
     // Extra //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{

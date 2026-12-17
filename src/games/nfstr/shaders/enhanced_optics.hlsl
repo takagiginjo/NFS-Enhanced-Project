@@ -4,13 +4,15 @@
 // Native scene and bloom texture sampling; preserve center alpha.
 float4 EnhancedScene(Texture2D<float4> tex, SamplerState samp, float2 uv) {
   float4 c = tex.Sample(samp, uv);
-  [branch] if (SI.ca_pixels > 0.001) {
+  float2 radial = (uv - 0.5) * 2.0;
+  float len = length(radial);
+  float mask = smoothstep(0.45, 0.95, len);
+  [branch] if (SI.ca_pixels > 0.001 && mask > 0.0001) {
     uint w,h; tex.GetDimensions(w,h);
-    float2 radial = (uv - 0.5) * 2.0;
-    float len = length(radial);
-    float2 delta = radial / max(len, 0.0001) * pow(saturate(len), SI.ca_power) * SI.ca_pixels / float2(w,h);
-    c.r = tex.Sample(samp, saturate(uv + delta)).r;
-    c.b = tex.Sample(samp, saturate(uv - delta)).b;
+    float2 px = 1.0 / max(float2(w,h), 1.0);
+    float2 delta = radial / max(len, 0.0001) * pow(saturate(len), SI.ca_power) * mask * min(SI.ca_pixels, 2.0) * px;
+    float3 shifted = float3(tex.SampleLevel(samp, saturate(uv + delta), 0).r, c.g, tex.SampleLevel(samp, saturate(uv - delta), 0).b);
+    c.rgb = lerp(c.rgb, shifted, mask);
   }
   return c;
 }
