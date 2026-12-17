@@ -1,0 +1,31 @@
+// Native scene and bloom texture sampling; preserve center alpha.
+float4 EnhancedScene(Texture2D<float4> tex, SamplerState samp, float2 uv) {
+  float4 c = tex.Sample(samp, uv);
+  [branch] if (SI.ca_pixels > 0.001) {
+    uint w,h; tex.GetDimensions(w,h);
+    float2 radial = (uv - 0.5) * 2.0;
+    float len = length(radial);
+    float2 delta = radial / max(len, 0.0001) * pow(saturate(len), SI.ca_power) * SI.ca_pixels / float2(w,h);
+    c.r = tex.Sample(samp, saturate(uv + delta)).r;
+    c.b = tex.Sample(samp, saturate(uv - delta)).b;
+  }
+  return c;
+}
+float3 EnhancedBloom(Texture2D<float4> tex, SamplerState samp, float2 uv) {
+  float3 c = tex.Sample(samp, uv).rgb;
+  [branch] if (SI.bloom_softness > 0.001 && SI.bloom_radius > 0.001) {
+    uint w,h; tex.GetDimensions(w,h);
+    float2 d = SI.bloom_radius / float2(w,h);
+    float3 soft = c * 4.0;
+    soft += tex.Sample(samp, saturate(uv+float2(d.x,0))).rgb * 2.0;
+    soft += tex.Sample(samp, saturate(uv-float2(d.x,0))).rgb * 2.0;
+    soft += tex.Sample(samp, saturate(uv+float2(0,d.y))).rgb * 2.0;
+    soft += tex.Sample(samp, saturate(uv-float2(0,d.y))).rgb * 2.0;
+    soft += tex.Sample(samp, saturate(uv+d)).rgb;
+    soft += tex.Sample(samp, saturate(uv-d)).rgb;
+    soft += tex.Sample(samp, saturate(uv+float2(d.x,-d.y))).rgb;
+    soft += tex.Sample(samp, saturate(uv+float2(-d.x,d.y))).rgb;
+    c = lerp(c, soft / 16.0, SI.bloom_softness);
+  }
+  return c;
+}
