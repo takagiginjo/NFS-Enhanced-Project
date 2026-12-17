@@ -1,0 +1,63 @@
+name: Build The Run Enhanced x86
+on:
+  workflow_dispatch:
+  push:
+    branches: [the-run-enhanced]
+    paths:
+      - 'src/games/nfstr/**'
+      - '.github/workflows/the-run.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout pinned RenoDX
+        uses: actions/checkout@v4
+        with:
+          repository: clshortfuse/renodx
+          ref: e2a99f5047ad5dae92e132e4aa372486098c141a
+          submodules: recursive
+          path: renodx
+      - name: Overlay The Run sources
+        shell: pwsh
+        run: |
+          $dest = 'renodx/src/games/nfstr'
+          if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Copy-Item src/games/nfstr/* $dest -Recurse -Force
+      - name: Download Slang
+        working-directory: renodx
+        shell: pwsh
+        run: |
+          curl.exe -fL -o slang.zip https://github.com/shader-slang/slang/releases/download/v2025.10.3/slang-2025.10.3-windows-x86_64.zip
+          if ($LASTEXITCODE) { throw 'Slang download failed' }
+          Expand-Archive slang.zip slang_temp -Force
+          New-Item -ItemType Directory -Path bin -Force | Out-Null
+          Copy-Item slang_temp/bin/* bin -Force
+      - uses: egor-tensin/setup-clang@v1
+        with:
+          version: latest
+          platform: x86
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Configure RenoDX x86
+        working-directory: renodx
+        run: cmake --preset clang-x86
+      - name: Compile The Run only
+        working-directory: renodx
+        run: cmake --build --preset clang-x86-release --target nfstr --verbose
+      - name: Package addon
+        shell: pwsh
+        run: |
+          $addon = Get-ChildItem renodx/build32 -Recurse -Filter '*nfstr*.addon32' | Select-Object -First 1
+          if (!$addon) { throw 'The Run addon32 not found' }
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item $addon.FullName dist/TheRunEnhanced.addon32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TheRunEnhanced-v0.3-x86
+          path: dist/TheRunEnhanced.addon32
+          if-no-files-found: error
