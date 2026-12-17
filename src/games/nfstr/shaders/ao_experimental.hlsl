@@ -19,6 +19,7 @@ float EnhancedAO(Texture2D<float4> tex, float2 uv) {
   if (raw <= 0.000001 || raw >= 0.999999) return 1.0;
   static const int2 dirs[8] = {int2(1,0),int2(-1,0),int2(0,1),int2(0,-1),int2(1,1),int2(-1,1),int2(1,-1),int2(-1,-1)};
   float radius = clamp(SI.ao_radius * 3.0 * rsqrt(max(z * 0.02, 1.0)), 2.0, 48.0);
+  radius *= lerp(0.5, 1.0, smoothstep(1.0, 16.0, z));
   float sum = 0.0;
   [unroll] for(int i=0;i<8;i++) {
     float horizon = 0.0;
@@ -35,6 +36,7 @@ float EnhancedAO(Texture2D<float4> tex, float2 uv) {
     }
     sum += horizon;
   }
-  return 1.0 - min(0.35, sum * 0.125 * (SI.ao_debug >= 2.5 ? 1.0 : SI.ao_strength));
+  float nearFade = lerp(0.35, 1.0, smoothstep(2.0, 24.0, z));
+  return 1.0 - min(0.35, sum * 0.125 * nearFade * (SI.ao_debug >= 2.5 ? 1.0 : SI.ao_strength));
 }
 #endif
