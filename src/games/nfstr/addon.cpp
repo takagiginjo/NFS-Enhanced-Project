@@ -210,6 +210,21 @@ renodx::utils::settings::Settings settings = {
         .default_value = 0.0f, .label = "Depth / AO Debug", .section = "Experimental AO",
         .min = 0.0f, .max = 3.0f, .labels = {"Off", "Raw depth", "Relative depth", "AO mask"},
     },
+    new renodx::utils::settings::Setting{
+        .key = "fxaa_strength", .binding = &shader_injection.fxaa_strength,
+        .default_value = 0.0f, .label = "FXAA Strength", .section = "Anti-aliasing",
+        .tooltip = "Experimental scene-only FXAA-style filter before tonemap and HUD. Zero disables.", .min = 0.0f, .max = 1.0f, .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "fxaa_threshold", .binding = &shader_injection.fxaa_threshold,
+        .default_value = 0.125f, .label = "Edge Threshold", .section = "Anti-aliasing",
+        .min = 0.03f, .max = 0.33f, .format = "%.3f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "fxaa_subpixel", .binding = &shader_injection.fxaa_subpixel,
+        .default_value = 0.50f, .label = "Subpixel Smoothing", .section = "Anti-aliasing",
+        .min = 0.0f, .max = 1.0f, .format = "%.2f",
+    },
     // Extra //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "motionblur_amount",
