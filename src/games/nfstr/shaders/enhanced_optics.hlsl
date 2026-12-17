@@ -1,3 +1,6 @@
+#ifndef NFSTR_ENHANCED_OPTICS_HLSL
+#define NFSTR_ENHANCED_OPTICS_HLSL
+#include "../shared.h"
 // Native scene and bloom texture sampling; preserve center alpha.
 float4 EnhancedScene(Texture2D<float4> tex, SamplerState samp, float2 uv) {
   float4 c = tex.Sample(samp, uv);
@@ -29,3 +32,5 @@ float3 EnhancedBloom(Texture2D<float4> tex, SamplerState samp, float2 uv) {
   }
   return c;
 }
+
+#endif
