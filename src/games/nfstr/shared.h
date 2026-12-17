@@ -38,7 +38,7 @@ struct ShaderInjectData {
   float vignette_strength;
   float mb_cap;
   float bloom_radius; float bloom_softness; float bloom_saturation;
-  float bloom_threshold; float ca_pixels; float ca_power; float padding0;
+  float bloom_threshold; float ca_pixels; float ca_power; float ao_debug;
 };
 
 #define SI shader_injection

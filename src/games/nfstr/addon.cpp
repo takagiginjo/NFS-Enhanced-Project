@@ -204,6 +204,12 @@ renodx::utils::settings::Settings settings = {
         .key = "ca_power", .binding = &shader_injection.ca_power,
         .default_value = 2.80f, .label = "Radial Falloff", .section = "Chromatic Aberration", .min = 1.0f, .max = 4.0f, .format = "%.2f",
     },
+    new renodx::utils::settings::Setting{
+        .key = "ao_debug", .binding = &shader_injection.ao_debug,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 0.0f, .label = "Depth / AO Debug", .section = "Experimental AO",
+        .min = 0.0f, .max = 3.0f, .labels = {"Off", "Raw depth", "Relative depth", "AO mask"},
+    },
     // Extra //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "motionblur_amount",

@@ -11,7 +11,12 @@ float4 EnhancedScene(Texture2D<float4> tex, SamplerState samp, float2 uv) {
     uint w,h; tex.GetDimensions(w,h);
     float2 px = 1.0 / max(float2(w,h), 1.0);
     float2 delta = radial / max(len, 0.0001) * pow(saturate(len), SI.ca_power) * mask * min(SI.ca_pixels, 2.0) * px;
-    float3 shifted = float3(tex.SampleLevel(samp, saturate(uv + delta), 0).r, c.g, tex.SampleLevel(samp, saturate(uv - delta), 0).b);
+    float4 red = tex.SampleLevel(samp, saturate(uv + delta), 0);
+    float4 blue = tex.SampleLevel(samp, saturate(uv - delta), 0);
+    // Reject samples crossing the native scene/blur mask.
+    float wr = 1.0 - smoothstep(0.001, 0.015, abs(red.a - c.a));
+    float wb = 1.0 - smoothstep(0.001, 0.015, abs(blue.a - c.a));
+    float3 shifted = float3(lerp(c.r, red.r, wr), c.g, lerp(c.b, blue.b, wb));
     c.rgb = lerp(c.rgb, shifted, mask);
   }
   return c;
