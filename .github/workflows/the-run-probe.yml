@@ -1,0 +1,33 @@
+name: Build The Run Probe x86
+on:
+  workflow_dispatch:
+  push:
+    branches: [the-run-enhanced]
+    paths:
+      - 'tools/the-run-probe/**'
+      - '.github/workflows/the-run-probe.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: crosire/reshade
+          ref: v6.7.3
+          path: reshade-sdk
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Compile standalone x86 probe
+        shell: cmd
+        run: |
+          mkdir dist
+          cl /nologo /std:c++17 /EHsc /O2 /LD /Ireshade-sdk\include tools\the-run-probe\probe.cpp /link /OUT:dist\TheRunProbe.addon32 user32.lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TheRunProbe-v0.1-x86
+          path: dist/TheRunProbe.addon32
+          if-no-files-found: error
