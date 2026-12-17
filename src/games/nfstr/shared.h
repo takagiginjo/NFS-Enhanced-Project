@@ -40,6 +40,8 @@ struct ShaderInjectData {
   float bloom_radius; float bloom_softness; float bloom_saturation;
   float bloom_threshold; float ca_pixels; float ca_power; float ao_debug;
   float fxaa_strength; float fxaa_threshold; float fxaa_subpixel; float fxaa_padding;
+  float tone_mode; float tone_gamma; float tone_shadow; float tone_black;
+  float tone_mid; float tone_highlight; float tone_matrix; float tone_toe;
 };
 
 #define SI shader_injection

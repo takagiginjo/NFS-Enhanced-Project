@@ -320,13 +320,26 @@ void T_Rolloff() {
   float3 x = tmi.color;
 
   // Original rational SDR curve from the decompiled variants.
-  tmi.color = saturate((x * (0.985521019 * x + 0.058662001)) /
+  float3 nativeCurve = saturate((x * (0.985521019 * x + 0.058662001)) /
                         (x * (0.774596989 * x + 0.0482814983) + 1.24270999));
+  if (SI.tone_mode >= 0.5 && SI.tone_mode < 1.5) {
+    // Luminance-preserving neutral shoulder, with no quadratic shadow toe.
+    float y = GetLuminance(x);
+    float mapped = y / (1.0 + max(SI.tone_highlight, 0.0) * y);
+    tmi.color = saturate(x * (mapped / max(y, 0.000001)));
+  } else {
+    tmi.color = nativeCurve;
+    if (SI.tone_mode < 0.5) {
+      float3 shoulder = saturate(x / (1.0 + x));
+      float amount = clamp(SI.tone_highlight - 1.0, -1.0, 1.0);
+      tmi.color = saturate(lerp(nativeCurve, shoulder, amount));
+    }
+  }
 }
 
 void T_Gamma() {
   float3 x = tmi.color;
-  x = sqrt(x);
+  x = pow(max(x, 0.0), 0.5 / max(SI.tone_mode >= 1.5 ? 1.0 : SI.tone_gamma, 0.01));
   tmi.color = x;
 }
 
@@ -336,7 +349,7 @@ void T_LUT(Texture3D<float4> lut_t, SamplerState lut_s) {
   if (!SI.lut) return;
 
   float3 x = saturate(tmi.color);
-  tmi.color = lerp(tmi.color, lut_t.Sample(lut_s, x).xyz, SI.lut_strength);
+  tmi.color = lerp(tmi.color, lut_t.Sample(lut_s, x).xyz, SI.tone_mode >= 1.5 ? 1.0 : SI.lut_strength);
 }
 
 void T_Vignette(float2 v1) {
@@ -380,7 +393,8 @@ void T_ColorMatrix() {
   float4 c = float4(saturate(tmi.color), 1);
   float3 graded = max(0, float3(dot(c, colorMatrix0), dot(c, colorMatrix1), dot(c, colorMatrix2)));
   float l = GetLuminance(graded);
-  tmi.color = lerp(graded, l.xxx, SI.colormat_desat * (1-saturate(l)));
+  float3 adjusted = lerp(graded, l.xxx, SI.colormat_desat * (1-saturate(l)));
+  tmi.color = lerp(x, adjusted, SI.tone_mode >= 1.5 ? 1.0 : saturate(SI.tone_matrix));
 }
 
 float4 T_GetFinalColor() {
@@ -396,11 +410,15 @@ float4 T_GetFinalColor() {
 //   // x = renodx::color::srgb::Encode(x);
 //   x = sqrt(x);
 
+  if (SI.tone_mode >= 1.5) return float4(saturate(x), 0);
   x = lerp(GetLuminance(x).xxx, x, SI.saturation);
   x = (x - 0.5) * SI.contrast + 0.5;
   // Gentle shadow toe after native LUT and matrix, without lifting absolute black.
   float lum = saturate(GetLuminance(x));
-  x += 0.12 * max(x, 0.0) * (1.0 - lum) * (1.0 - lum);
+  x += SI.tone_toe * max(x, 0.0) * (1.0 - lum) * (1.0 - lum);
+  x += SI.tone_shadow * (1.0 - lum) * (1.0 - lum) * smoothstep(0.0, 0.08, lum);
+  x += (SI.tone_mid - 1.0) * x * (1.0 - saturate(x));
+  x += SI.tone_black * (1.0 - saturate(x));
   x *= float3(1 + 0.15 * SI.tint, 1, 1 - 0.15 * SI.tint);
   return float4(saturate(x), 0);
 }

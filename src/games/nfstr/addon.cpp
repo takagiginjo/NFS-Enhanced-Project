@@ -225,6 +225,47 @@ renodx::utils::settings::Settings settings = {
         .default_value = 0.50f, .label = "Subpixel Smoothing", .section = "Anti-aliasing",
         .min = 0.0f, .max = 1.0f, .format = "%.2f",
     },
+    new renodx::utils::settings::Setting{
+        .key = "tone_mode", .binding = &shader_injection.tone_mode,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 0.0f, .label = "Tone Curve", .section = "SDR Tonemapping",
+        .min = 0.0f, .max = 2.0f, .labels = {"Current SDR", "Neutral SDR", "Native Curve Reference"},
+    },
+    new renodx::utils::settings::Setting{
+        .key = "tone_gamma", .binding = &shader_injection.tone_gamma,
+        .default_value = 1.00f, .label = "Gamma", .section = "SDR Tonemapping",
+        .min = 0.50f, .max = 2.00f, .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "tone_shadow", .binding = &shader_injection.tone_shadow,
+        .default_value = 0.00f, .label = "Shadow Lift", .section = "SDR Tonemapping",
+        .min = -0.20f, .max = 0.30f, .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "tone_black", .binding = &shader_injection.tone_black,
+        .default_value = 0.00f, .label = "Black Level", .section = "SDR Tonemapping",
+        .min = -0.10f, .max = 0.10f, .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "tone_mid", .binding = &shader_injection.tone_mid,
+        .default_value = 1.00f, .label = "Midtone Brightness", .section = "SDR Tonemapping",
+        .min = 0.50f, .max = 1.50f, .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "tone_highlight", .binding = &shader_injection.tone_highlight,
+        .default_value = 1.00f, .label = "Highlight Compression", .section = "SDR Tonemapping",
+        .min = 0.00f, .max = 2.00f, .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "tone_matrix", .binding = &shader_injection.tone_matrix,
+        .default_value = 1.00f, .label = "Color Matrix Strength", .section = "SDR Tonemapping",
+        .min = 0.00f, .max = 1.00f, .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "tone_toe", .binding = &shader_injection.tone_toe,
+        .default_value = 0.12f, .label = "Legacy Shadow Compensation", .section = "SDR Tonemapping",
+        .min = 0.00f, .max = 0.50f, .format = "%.2f",
+    },
     // Extra //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "motionblur_amount",
