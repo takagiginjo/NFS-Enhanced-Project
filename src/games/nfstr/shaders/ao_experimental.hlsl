@@ -1,3 +1,6 @@
+#ifndef NFSTR_ENHANCED_AO_HLSL
+#define NFSTR_ENHANCED_AO_HLSL
+#include "../shared.h"
 // Raw-depth contact occlusion experiment, not native lighting AO or HBAO.
 float EnhancedAO(Texture2D<float4> tex, float2 uv) {
   if (SI.ao_strength <= 0.0) return 1.0;
@@ -20,3 +23,5 @@ float EnhancedAO(Texture2D<float4> tex, float2 uv) {
   }
   return 1.0 - min(0.65, sum * 0.125 * SI.ao_strength);
 }
+
+#endif
