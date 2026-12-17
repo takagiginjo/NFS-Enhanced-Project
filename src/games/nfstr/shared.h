@@ -42,6 +42,7 @@ struct ShaderInjectData {
   float fxaa_strength; float fxaa_threshold; float fxaa_subpixel; float fxaa_padding;
   float tone_mode; float tone_gamma; float tone_shadow; float tone_black;
   float tone_mid; float tone_highlight; float tone_matrix; float tone_toe;
+  float aa_mode; float aa_edge_threshold; float aa_search; float ao_normal_weight;
 };
 
 #define SI shader_injection

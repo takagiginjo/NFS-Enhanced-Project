@@ -35,25 +35,7 @@ float3 EnhancedFXAA(Texture2D<float4> tex, SamplerState samp, float2 uv, float4 
   return lerp(c.rgb,aa,saturate(SI.fxaa_strength));
 }
 float4 EnhancedScene(Texture2D<float4> tex, SamplerState samp, float2 uv) {
-  float4 c = tex.Sample(samp, uv);
-  float4 original = c;
-  c.rgb = EnhancedFXAA(tex, samp, uv, original);
-  float2 radial = (uv - 0.5) * 2.0;
-  float len = length(radial);
-  float mask = smoothstep(0.45, 0.95, len);
-  [branch] if (SI.ca_pixels > 0.001 && mask > 0.0001) {
-    uint w,h; tex.GetDimensions(w,h);
-    float2 px = 1.0 / max(float2(w,h), 1.0);
-    float2 delta = radial / max(len, 0.0001) * pow(saturate(len), SI.ca_power) * mask * min(SI.ca_pixels, 2.0) * px;
-    float4 red = tex.SampleLevel(samp, saturate(uv + delta), 0);
-    float4 blue = tex.SampleLevel(samp, saturate(uv - delta), 0);
-    // Reject samples crossing the native scene/blur mask.
-    float wr = 1.0 - smoothstep(0.001, 0.015, abs(red.a - c.a));
-    float wb = 1.0 - smoothstep(0.001, 0.015, abs(blue.a - c.a));
-    float3 shifted = c.rgb + float3((red.r-original.r)*wr, 0.0, (blue.b-original.b)*wb);
-    c.rgb = lerp(c.rgb, shifted, mask);
-  }
-  return c;
+  return tex.Sample(samp,uv);
 }
 float3 EnhancedBloom(Texture2D<float4> tex, SamplerState samp, float2 uv) {
   float3 c = tex.Sample(samp, uv).rgb;

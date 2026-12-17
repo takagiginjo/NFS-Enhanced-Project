@@ -43,6 +43,7 @@ namespace {
 
 renodx::mods::shader::CustomShaders custom_shaders = {
     // __ALL_CUSTOM_SHADERS
+    CustomShaderEntry(0xAA4E5E89), // experimental final scene copy
 
     CustomShaderEntry(0x160E4B90), //motion blur 0 (bi-direction)
     CustomShaderEntry(0x3D042F2C), //motion blur 1
@@ -82,6 +83,24 @@ renodx::mods::shader::CustomShaders custom_shaders = {
 ShaderInjectData shader_injection = {};
 
 renodx::utils::settings::Settings settings = {
+    new renodx::utils::settings::Setting{
+        .key = "aa_mode", .binding = &shader_injection.aa_mode,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 0.0f, .label = "Final Scene AA", .section = "Anti-aliasing",
+        .min = 0.0f, .max = 2.0f, .labels = {"Off", "FXAA", "Morphological Experimental"},
+    },
+    new renodx::utils::settings::Setting{
+        .key = "aa_edge_threshold", .binding = &shader_injection.aa_edge_threshold,
+        .default_value = 0.10f, .label = "Morphological Threshold", .section = "Anti-aliasing", .min = 0.02f, .max = 0.3f, .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "aa_search", .binding = &shader_injection.aa_search,
+        .default_value = 8.0f, .label = "Morphological Search Pixels", .section = "Anti-aliasing", .min = 2.0f, .max = 16.0f, .format = "%.0f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "ao_normal_weight", .binding = &shader_injection.ao_normal_weight,
+        .default_value = 0.75f, .label = "AO Surface Rejection", .section = "Experimental AO", .min = 0.0f, .max = 1.0f, .format = "%.2f",
+    },
     new renodx::utils::settings::Setting{
         .key = "mb_mode", .binding = &shader_injection.mb_mode,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
