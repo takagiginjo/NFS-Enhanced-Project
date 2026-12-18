@@ -2,7 +2,7 @@ name: Build Heat Enhanced Alpha
 on:
   workflow_dispatch:
   push:
-    branches: [heat-enhanced-alpha]
+    branches: [heat-enhanced-alpha, experiment/heat-enhanced-vmb2]
 permissions:
   contents: read
 jobs:
