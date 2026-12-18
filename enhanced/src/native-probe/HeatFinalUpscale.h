@@ -11,8 +11,8 @@ using HeatShadow::check;
 // This is a requested Quality preset; NGX acceptance remains authoritative.
 inline bool qualityDimensions(UINT w,UINT h,UINT ow,UINT oh){
  if(!w||!h||ow<=w||oh<=h)return false;
- auto near=[](float r){return r>=0.645f&&r<=0.715f;};
- return near(float(w)/ow)&&near(float(h)/oh)&&
+ auto nearRatio=[](float r){return r>=0.645f&&r<=0.715f;};
+ return nearRatio(float(w)/ow)&&nearRatio(float(h)/oh)&&
         std::abs(float(w)/ow-float(h)/oh)<=0.02f;
 }
 // The bridge's ComputeBindings guard restores CS only. Never call ClearState
