@@ -2,7 +2,7 @@ name: Build Payback Enhanced SDR
 on:
   workflow_dispatch:
   push:
-    branches: [payback-enhanced-alpha]
+    branches: [payback-enhanced-alpha, experiment/payback-enhanced-vmb2]
     paths:
       - 'payback/**'
       - '.github/workflows/payback-render-probe.yml'

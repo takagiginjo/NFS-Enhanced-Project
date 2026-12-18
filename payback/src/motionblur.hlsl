@@ -161,6 +161,10 @@ float4 RemakeBlur(float2 p,float3 center) {
    float keep=1.0-boundary;
    w*=lerp(1.0,max(0.005,keep*keep),rejection);
   }
+  int2 aq=clamp(int2(tap.x*horizontalScale,tap.y),int2(0,0),int2(vw,vh)-1);
+  float2 av=Velocity.Load(int3(aq,0)).xy*localVelocityScale*screenSize*float2(0.25,-0.25);
+  if(all(isfinite(av))&&all(isfinite(rawCenter))){float tol=1.5+.20*max(length(av),length(rawCenter));w*=1-smoothstep(tol,3*tol,length(av-rawCenter));}
+  w*=1.0-.9*abs(t);
   float3 linearColor=RemakeColor(tap,hi);
   float3 pointColor=Color.Load(int3(clamp(int2(tap),int2(0,0),hi),0)).rgb;
   [branch] if(SILHOUETTE>0.0||BRIGHT_TRAILS>0.0)w*=ProtectionWeight(tap,d0,rawCenter,center,pointColor);
