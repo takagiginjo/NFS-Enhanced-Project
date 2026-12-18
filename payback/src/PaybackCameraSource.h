@@ -36,29 +36,29 @@ inline bool active(){
  auto b=begin.load(),n=GetTickCount64();
  return b&&n>=b&&n<=end.load()&&hits.load()<maxHits;
 }
-inline bool near(float a,float b,float tol=.002f){return std::isfinite(a)&&std::isfinite(b)&&std::abs(a-b)<tol;}
+inline bool nearValue(float a,float b,float tol=.002f){return std::isfinite(a)&&std::isfinite(b)&&std::abs(a-b)<tol;}
 inline bool camera(const unsigned char* p,size_t len,float* v){
  if(len<608)return false;
  // Screen dimensions and reciprocal at cb2[1] provide cheap early filtering.
  float dims[4];memcpy(dims,p+16,16);
  if(!(dims[0]>=640&&dims[0]<=8192&&dims[1]>=360&&dims[1]<=8192))return false;
- if(!near(dims[0]*dims[2],1,.002f)||!near(dims[1]*dims[3],1,.002f))return false;
+ if(!nearValue(dims[0]*dims[2],1,.002f)||!nearValue(dims[1]*dims[3],1,.002f))return false;
  memcpy(v,p,608);
  auto r=[&](int row,int col){return v[row*4+col];};
  float a=r(6,0),b=r(7,1);
  if(!(a>.3f&&a<5.f&&b>.5f&&b<8.f))return false;
- if(!near(b/a,dims[0]/dims[1],.02f))return false;
- if(!near(r(6,1),0)||!near(r(7,0),0)||!near(r(6,3),0)||!near(r(7,3),0))return false;
- if(!near(r(9,0),0)||!near(r(9,1),0)||!near(r(9,2),-1)||!near(r(9,3),0))return false;
- if(!near(r(36,0),a)||!near(r(36,1),b))return false;
- if(!near(r(14,3),0)||!near(r(15,3),0)||!near(r(17,3),0))return false;
+ if(!nearValue(b/a,dims[0]/dims[1],.02f))return false;
+ if(!nearValue(r(6,1),0)||!nearValue(r(7,0),0)||!nearValue(r(6,3),0)||!nearValue(r(7,3),0))return false;
+ if(!nearValue(r(9,0),0)||!nearValue(r(9,1),0)||!nearValue(r(9,2),-1)||!nearValue(r(9,3),0))return false;
+ if(!nearValue(r(36,0),a)||!nearValue(r(36,1),b))return false;
+ if(!nearValue(r(14,3),0)||!nearValue(r(15,3),0)||!nearValue(r(17,3),0))return false;
  for(int i=2;i<5;i++){
   float q=r(i,0)*r(i,0)+r(i,1)*r(i,1)+r(i,2)*r(i,2);
-  if(!near(q,1,.01f))return false;
+  if(!nearValue(q,1,.01f))return false;
  }
  for(int i=0;i<3;i++){
-  if(!near(r(14,i),a*r(2,i)+r(6,2)*r(4,i),.01f))return false;
-  if(!near(r(15,i),b*r(3,i)+r(7,2)*r(4,i),.01f))return false;
+  if(!nearValue(r(14,i),a*r(2,i)+r(6,2)*r(4,i),.01f))return false;
+  if(!nearValue(r(15,i),b*r(3,i)+r(7,2)*r(4,i),.01f))return false;
  }
  return true;
 }
