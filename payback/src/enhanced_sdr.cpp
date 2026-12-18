@@ -1,6 +1,8 @@
 // Read-only native post-processing probe. No shader or buffer modifications.
 #include <windows.h>
 #include <bcrypt.h>
+#include <imgui.h>
+#include <include/reshade.hpp>
 #include "PaybackPostFX.h"
 #include "PaybackBlur.h"
 #include "PaybackNativeBlur.h"
@@ -21,8 +23,6 @@
 #include <cstdio>
 #include <cwchar>
 #include <cstring>
-#include <imgui.h>
-#include <include/reshade.hpp>
 #define PAYBACK_DLAA_DISPLAY
 #define PAYBACK_PUBLIC_BUILD
 #include "PaybackDLAA.h"
