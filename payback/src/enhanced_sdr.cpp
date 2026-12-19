@@ -49,7 +49,7 @@ std::atomic<unsigned> matches[3]{},applied[3]{},skipped{0};
 PaybackPostFX::Patch postFX;
 PaybackBlur::State blurState;
 PaybackNativeBlur::State nativeBlurState;
-std::atomic<int> blurMode{1},nativeShutter{100};
+std::atomic<int> blurMode{1},nativeShutter{100},vectorSamples{8};
 std::atomic<bool> nativeHighSamples{false};
 PaybackRockport::State rockportState;
 std::atomic<bool> dlaaEnabled{false},dlaaFault{false};
@@ -247,7 +247,7 @@ template<class Issue> bool Override(command_list* cmd,bool cs,Issue issue,uint32
  if(m==1&&nativeShutter.load()==100&&!nativeHighSamples.load())return false;
  Guard guard;try{
  bool ok=m==1?nativeBlurState.apply(c,nativeShutter.load(),nativeHighSamples.load(),issue):
- blurState.apply(c,shutter.load(),rejection.load(),silhouette.load(),trails.load(),headlights.load(),issue);
+ blurState.apply(c,shutter.load(),vectorSamples.load(),rejection.load(),silhouette.load(),trails.load(),headlights.load(),issue);
  if(ok){if(++blurApplied==1)log(m==1?"[PaybackMB] Original shader input override applied.":"[PaybackVMB] Vector blur applied.");}else ++blurSkipped;return ok;
  }catch(...){blurFault=true;log("[PaybackMB] Disabled after exception.");return false;}
  }
@@ -451,7 +451,9 @@ void Overlay(effect_runtime*){
  }
  if(bm==2){
  auto bs=[&](const char* label,const char* key,std::atomic<int>& value,int max){int p=value.load();ImGui::BeginDisabled(blurMatches.load()==0);if(ImGui::SliderInt(label,&p,0,max,"%d%%")){value=p;reshade::set_config_value(nullptr,section,key,p);}ImGui::EndDisabled();};
- bs("Shutter speed","Shutter",shutter,200);ImGui::TextUnformatted("Samples: 32");
+ bs("Shutter speed","Shutter",shutter,200);
+ int quality=vectorSamples.load()>=16?1:0;
+ if(ImGui::Combo("Motion blur quality",&quality,"Performance (8 samples)\0Quality (16 samples)\0")){int samples=quality?16:8;vectorSamples=samples;reshade::set_config_value(nullptr,section,"VectorSamples",samples);}
  bs("Depth / motion rejection","Rejection",rejection,100);bs("Silhouette protection","Silhouette",silhouette,100);bs("Bright trail rejection","BrightTrails",trails,100);
  bs("Headlight trail rejection","HeadlightTrails",headlights,100);
  }
@@ -550,6 +552,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_mo
  int ns=100;reshade::get_config_value(nullptr,section,"NativeShutter",ns);nativeShutter=std::clamp(ns,0,200);
  bool nq=false;reshade::get_config_value(nullptr,section,"NativeHighSamples",nq);nativeHighSamples=nq;
  p=50;reshade::get_config_value(nullptr,section,"Shutter",p);shutter=std::clamp(p,0,200);
+ p=8;reshade::get_config_value(nullptr,section,"VectorSamples",p);vectorSamples=p>=16?16:8;
  p=50;reshade::get_config_value(nullptr,section,"Rejection",p);rejection=std::clamp(p,0,100);
  p=0;reshade::get_config_value(nullptr,section,"Silhouette",p);silhouette=std::clamp(p,0,100);
  p=0;reshade::get_config_value(nullptr,section,"BrightTrails",p);trails=std::clamp(p,0,100);
