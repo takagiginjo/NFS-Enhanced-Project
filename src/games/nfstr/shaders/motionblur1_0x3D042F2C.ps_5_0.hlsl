@@ -46,6 +46,10 @@ void main(
   float4 v2 : TEXCOORD1,
   out float4 o0 : SV_Target0)
 {
+  // Screen-space gradients are evaluated before divergent blur branches.
+  float2 uvDx = ddx(v1.xy), uvDy = ddy(v1.xy);
+  float3 rayDx = ddx(v2.xyz), rayDy = ddy(v2.xyz);
+  float uvDet = uvDx.x * uvDy.y - uvDx.y * uvDy.x;
   if (SI.mb_mode >= 0.5) {
     float2 uv = v1.xy;
     float4 center = mainTexture.SampleLevel(mainTexture_s, uv, 0);
@@ -63,7 +67,7 @@ void main(
     float4 accum = center;
     float weight = 1.0;
     if (SI.mb_mode < 1.5 && pixels > 0.5) {
-      int taps = SI.mb_samples > 0.5 ? 24 : 16;
+      int taps = SI.mb_samples > 0.5 ? 16 : 8;
       [loop] for(int i=1; i<taps; ++i) {
         float side = (i & 1) ? 1.0 : -1.0;
         float t = side * ((i+1)/2) / float(taps/2);
@@ -71,7 +75,23 @@ void main(
         if (any(sampleUV < 0.0) || any(sampleUV > 1.0)) continue;
         float d = depthTexture.Load(int3(clamp(int2(sampleUV*float2(dw,dh)),int2(0,0),depthMax),0)).x;
         float accept = SI.mb_rejection <= 0 ? 1.0 : 1.0-smoothstep(SI.mb_rejection*0.5, SI.mb_rejection, abs(d-depth));
-        float tapWeight = accept * (1.0 - 0.5*abs(t));
+        // Reconstruct the camera motion at this tap from its depth and the
+        // locally interpolated camera ray; no per-object velocity is assumed.
+        float2 deltaUV = sampleUV - uv;
+        float2 pixelOffset = abs(uvDet) > 1e-12
+          ? float2(deltaUV.x * uvDy.y - deltaUV.y * uvDy.x,
+                   uvDx.x * deltaUV.y - uvDx.y * deltaUV.x) / uvDet
+          : float2(0,0);
+        float3 tapRay = v2.xyz + rayDx * pixelOffset.x + rayDy * pixelOffset.y;
+        float3 tapProjection = cameraMotionBlur_ZZZ.xyz * d + tapRay;
+        float2 tapMotion = sampleUV * tapProjection.z + tapProjection.xy;
+        tapMotion *= saturate(max(0.0, 0.6 * blur_Intensity.w) / max(length(tapMotion), 1e-6));
+        float2 tapVector = tapMotion * (SI.motionblur_amount >= 0 ? SI.motionblur_amount * 0.3 : blur_Intensity.xy) * SI.mb_length;
+        tapVector *= min(1.0, SI.mb_cap / max(length(tapVector * size), 1e-5));
+        float mismatch = length((tapVector - motionVector) * size);
+        float threshold = 1.5 + 0.2 * max(length(tapVector * size), length(motionVector * size));
+        float adaptive = 1.0 - smoothstep(threshold, threshold * 3.0, mismatch);
+        float tapWeight = accept * adaptive * (1.0 - 0.5*abs(t));
         accum += mainTexture.SampleLevel(mainTexture_s, sampleUV, 0)*tapWeight;
         weight += tapWeight;
       }
