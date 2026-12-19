@@ -2,7 +2,7 @@ name: Build Payback Enhanced SDR
 on:
   workflow_dispatch:
   push:
-    branches: [payback-enhanced-alpha, experiment/payback-enhanced-vmb2]
+    branches: [payback-enhanced-alpha, experiment/payback-enhanced-vmb2, experiment/payback-vmb2-8-16]
     paths:
       - 'payback/**'
       - '.github/workflows/payback-render-probe.yml'
@@ -46,6 +46,6 @@ jobs:
           Copy-Item payback/README.md,enhanced/LICENSE-upstream.txt dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: NFSPayback-Enhanced-SDR-alpha-0.7.2
+          name: NFSPayback-Enhanced-VMB2-8-16
           path: dist/
           if-no-files-found: error
