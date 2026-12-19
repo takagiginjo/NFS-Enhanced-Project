@@ -69,8 +69,8 @@ void main(
     if (SI.mb_mode < 1.5 && pixels > 0.5) {
       int taps = SI.mb_samples > 0.5 ? 16 : 8;
       [loop] for(int i=1; i<taps; ++i) {
-        float side = (i & 1) ? 1.0 : -1.0;
-        float t = side * ((i+1)/2) / float(taps/2);
+        // The center is sampled twice; the remaining taps are symmetric.
+        float t = (float(i) - 0.5 * float(taps)) / (0.5 * float(taps));
         float2 sampleUV = uv + motionVector * (0.5 * t);
         if (any(sampleUV < 0.0) || any(sampleUV > 1.0)) continue;
         float d = depthTexture.Load(int3(clamp(int2(sampleUV*float2(dw,dh)),int2(0,0),depthMax),0)).x;
