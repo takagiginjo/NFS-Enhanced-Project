@@ -112,8 +112,8 @@ renodx::utils::settings::Settings settings = {
         .key = "mb_samples", .binding = &shader_injection.mb_samples,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
         .default_value = 0.0f, .label = "Motion Blur Quality", .section = "Enhanced",
-        .tooltip = "0: 16 taps; 1: 24 taps", .min = 0.0f, .max = 1.0f,
-        .labels = {"16 taps", "24 taps"},
+        .tooltip = "0: 8 samples; 1: 16 samples", .min = 0.0f, .max = 1.0f,
+        .labels = {"Performance (8)", "Quality (16)"},
     },
     new renodx::utils::settings::Setting{
         .key = "mb_length", .binding = &shader_injection.mb_length,
