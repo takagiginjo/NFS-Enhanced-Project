@@ -1,3 +1,9 @@
+# Payback Enhanced SDR — VMB2 experimental
+
+**Vector Motion Blur quality:** In Blur mode choose **Vector (experimental)**, then choose **Performance (8 samples)** or **Quality (16 samples)**. The default is 8. The selection is saved in ReShade configuration as VectorSamples. Existing VMB2 weighting and rejection controls are retained. This experimental build has not been visually validated in game. Enhanced Native mode is separate and retains its own native sampling control.
+
+The notes below describe earlier builds; references to fixed 32-sample Vector blur are historical.
+
 # Payback Enhanced SDR — alpha 0.4
 
 Independent native SDR add-on; no RenoDX shader assets, HDR hooks, swapchain format changes, or tonemapper replacement. Install ReShade 6.8 full add-on support. Remove RenoDX and the earlier probe from the game directory for baseline testing. Replace NFSPaybackEnhancedSDR.addon64 with this build. Keep TAA enabled and resolution scale at 100%.
