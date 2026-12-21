@@ -1,6 +1,6 @@
 /* HPR Enhanced - diagnostic shader hunter 0.1. x64 ReShade API 18.
    Minimal ABI declarations: verified against ReShade v6.7.3 public headers.
-   No game hooks, memory scanning or replacement shaders. */
+   Native shader experiments and opt-in camera field validation. No executable code patches. */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -67,10 +67,13 @@ static void map_del(Q h){if(!h)return;U b=bucket(h);for(U i=0;i<MAP_N;i++){Entry
 static Context *context(H p,bool create){Context *free=0;for(U i=0;i<CTX_N;i++){if(ctx[i].p==p)return &ctx[i];if(!ctx[i].p && !free)free=&ctx[i];}if(create && free)free->p=p;return create?free:0;}
 static void clear_ctx(Context*c){if(c){c->p=0;c->ps=c->cs=c->rts=c->w=c->h=0;c->ph=c->ch=c->rt=c->ds=0;}}
 static void id_text(U id){Shader*s=&sh[id];add(s->type==PS?"PS_":"CS_");hex(s->crc,8);add("_");hex(s->hash,16);}
+#include "native.h"
+#include "camera_probe.h"
+#include "fov.h"
 static void init_pipe(H d,Q layout,U count,const Sub *sub,Q handle){(void)d;(void)layout;AcquireSRWLockExclusive(&lock);for(U i=0;i<count;i++){
  const Sub*s=&sub[i];if((s->type!=PS&&s->type!=CS)||s->count!=1||!s->data)continue;
  const ShaderHead*desc=s->data;if(!desc->code||!desc->code_size||desc->code_size>4194304)continue;
- U n=(U)desc->code_size;Q hash=fnv(desc->code,n);U crc=crc32(desc->code,n),id=0;
+ U n=(U)desc->code_size;Q hash=fnv(desc->code,n);U crc=crc32(desc->code,n),id=0; if(s->type==PS)remember_shader(crc,hash,n,desc->code);
  for(U j=1;j<=nsh;j++)if(sh[j].hash==hash && sh[j].crc==crc && sh[j].size==n && sh[j].type==s->type){id=j;break;}
  if(!id && nsh<MAX_SH){id=++nsh;sh[id].hash=hash;sh[id].crc=crc;sh[id].size=n;sh[id].type=s->type;
   reset_line();id_text(id);add(".bin");char name[128]="Shaders\\";str_cat(name,line);H f=file(name,false);write_bytes(f,desc->code,n);close_file(f);
@@ -87,8 +90,8 @@ static bool record(H p,U kind,U a,U b,U z){bool stop=false;AcquireSRWLockExclusi
  if(capturing){if(nt<TRACE_N){Trace*t=&trace[nt++];t->id=id;t->kind=kind;t->a=a;t->b=b;t->c=z;t->w=c?c->w:0;t->h=c?c->h:0;t->rts=c?c->rts:0;t->rt=c?c->rt:0;t->ds=c?c->ds:0;}else dropped++;}
  stop=skip&&id&&id==selected_id;}
  ReleaseSRWLockExclusive(&lock);return stop;}
-static bool draw(H p,U a,U b,U first,U inst){(void)first;(void)inst;return record(p,0,a,b,0);}
-static bool draw_indexed(H p,U a,U b,U first,int base,U inst){(void)first;(void)base;(void)inst;return record(p,1,a,b,0);}
+static bool draw(H p,U a,U b,U first,U inst){if(native_busy)return false;cam_draw(p,0,a);return record(p,0,a,b,0)||replay_native(p,0,a,b,first,0,inst);}
+static bool draw_indexed(H p,U a,U b,U first,int base,U inst){if(native_busy)return false;cam_draw(p,1,a);return record(p,1,a,b,0)||replay_native(p,1,a,b,first,base,inst);}
 static bool dispatch(H p,U x,U y,U z){return record(p,2,x,y,z);}
 static void show_selection(void){reset_line();add("Filter=");add(filter==0?"small PS + CS":filter==1?"all PS":"CS only");add(" | ");if(nf&&selected_id){num(sel+1);add("/");num(nf);add(" ");id_text(selected_id);add(" calls=");num(sh[selected_id].calls);add(" small=");num(sh[selected_id].small);add(skip?" | SKIPPED":" | NORMAL");}else add("no candidates; capture a frame (Ctrl+F8)");message();}
 static void rebuild(void){nf=sel=selected_id=0;skip=false;for(U i=0;i<nordered;i++){U id=ordered[i];Shader*s=&sh[id];if((filter==0&&(s->small||s->type==CS))||(filter==1&&s->type==PS)||(filter==2&&s->type==CS))filtered[nf++]=id;}if(nf)selected_id=filtered[0];show_selection();}
@@ -105,19 +108,20 @@ static void capture_end(void){capturing=false;cap_no++;
 static void mark(void){if(!selected_id)return;reset_line();add("capture=");num(cap_no);add(" ");id_text(selected_id);add(skip?" SKIPPED":" NORMAL");H f=file("Suspects.txt",true);write_bytes(f,line,pos);write_bytes(f,"\r\n",2);close_file(f);add(" | MARKED");message();}
 static void present(H q,H swap,const void*src,const void*dst,U count,const void*rects){(void)q;(void)swap;(void)src;(void)dst;(void)count;(void)rects;U pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);bool fg=pid==GetCurrentProcessId();bool ctrl=fg&&(GetAsyncKeyState(0x11)&0x8000);bool edge[7];for(U i=0;i<7;i++){bool down=ctrl&&(GetAsyncKeyState(0x75+(int)i)&0x8000);edge[i]=down&&!keys[i];keys[i]=down;}
  AcquireSRWLockExclusive(&lock);
- if(capturing)capture_end();if(skip&&(!fg||GetTickCount64()>=skip_until)){skip=false;show_selection();}
- if(edge[6]){skip=false;armed=false;say("All suppression disabled.");}
+ frame_epoch++;cam_tick();settings_tick(fg);if(capturing)capture_end();if(skip&&(!fg||GetTickCount64()>=skip_until)){skip=false;show_selection();}
+ if(edge[6]){skip=false;armed=false;defaults(true);fov_stop();settings_save();say("All suppression and native patches disabled.");}
  if(edge[2])armed=true;
  if(edge[1]){filter=(filter+1)%3;rebuild();}
  if((edge[3]||edge[4])&&nf){skip=false;sel=edge[3]?(sel+nf-1)%nf:(sel+1)%nf;selected_id=filtered[sel];show_selection();}
  if(edge[5]&&selected_id){skip=!skip;skip_until=GetTickCount64()+8000;show_selection();}
  if(edge[0])mark();if(armed)capture_begin();ReleaseSRWLockExclusive(&lock);}
-EXP const char *NAME="HPR Enhanced Shader Hunter";EXP const char *DESCRIPTION="Experimental DX11 PS/CS bytecode capture and reversible draw suppression (API 18).";
+#include "gui.h"
+EXP const char *NAME="HPR Enhanced 0.4.4 FOV EXP";EXP const char *DESCRIPTION="Experimental DX11 PS/CS bytecode capture and reversible draw suppression (API 18).";
 static void event(U ev,void*cb){if(reg_event_for)reg_event_for(mod,ev,cb);else reg_event(ev,cb);}
 static bool setup(H self){mod=self;U bytes=0;H host=0;if(!K32EnumProcessModules(GetCurrentProcess(),modules,sizeof(modules),&bytes))return false;U n=bytes/sizeof(H);if(n>1024)n=1024;for(U i=0;i<n;i++){if(GetProcAddress(modules[i],"ReShadeRegisterAddon")&&GetProcAddress(modules[i],"ReShadeUnregisterAddon")){host=modules[i];break;}}if(!host)return false;
  reg_addon=(void*)GetProcAddress(host,"ReShadeRegisterAddon");unreg_addon=(void*)GetProcAddress(host,"ReShadeUnregisterAddon");reg_event=(void*)GetProcAddress(host,"ReShadeRegisterEvent");reg_event_for=(void*)GetProcAddress(host,"ReShadeRegisterEventForAddon");log_msg=(void*)GetProcAddress(host,"ReShadeLogMessage");if(!reg_addon||!unreg_addon||(!reg_event&&!reg_event_for))return false;
  U len=GetModuleFileNameA(self,folder,480);if(!len||len>=480)return false;while(len&&folder[len-1]!='\\'&&folder[len-1]!='/')len--;folder[len]=0;str_cat(folder,"HPR_ShaderHunter");CreateDirectoryA(folder,0);char p[768];path(p,"Shaders");CreateDirectoryA(p,0);
- if(!reg_addon(self,18))return false;registered=true;
- event(26,(void*)init_pipe);event(28,(void*)destroy_pipe);event(3,(void*)destroy_context);event(70,(void*)destroy_context);event(42,(void*)bind_pipe);event(41,(void*)bind_rt);event(44,(void*)bind_vp);event(52,(void*)draw);event(53,(void*)draw_indexed);event(54,(void*)dispatch);event(74,(void*)present);
- H f=file("Hunter.log",false);close_file(f);say("HPR Enhanced Shader Hunter 0.1 | API 18 | Ctrl+F8 capture; F7 filter; F9/F10 select; F11 toggle; F6 mark; F12 restore (all with Ctrl).");return true;}
-int WIN DllMain(H self,U reason,H reserved){(void)reserved;if(reason==1){DisableThreadLibraryCalls(self);return setup(self)?1:0;}if(reason==0&&registered&&unreg_addon)unreg_addon(self);return 1;}
+ path(ini,"Enhanced.ini");if(!reg_addon(self,18))return false;registered=true;
+ event(20,(void*)fov_map);event(21,(void*)fov_unmap);event(26,(void*)init_pipe);event(28,(void*)destroy_pipe);event(3,(void*)destroy_context);event(70,(void*)destroy_context);event(42,(void*)bind_pipe);event(41,(void*)bind_rt);event(44,(void*)bind_vp);event(52,(void*)draw);event(53,(void*)draw_indexed);event(54,(void*)dispatch);event(74,(void*)present);
+ H f=file("Hunter.log",false);close_file(f);settings_read();settings_save();settings_log();setup_gui(host);say("HPR Enhanced 0.4.4 FOV EXP | API 18 | Ctrl+F8 capture; F7 filter; F9/F10 select; F11 toggle; F6 mark; F12 restore (all with Ctrl).");return true;}
+int WIN DllMain(H self,U reason,H reserved){(void)reserved;if(reason==1){DisableThreadLibraryCalls(self);return setup(self)?1:0;}if(reason==0&&registered&&unreg_addon){cleanup_gui();unreg_addon(self);}return 1;}

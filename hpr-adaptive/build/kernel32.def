@@ -13,3 +13,6 @@ WriteFile
 CloseHandle
 AcquireSRWLockExclusive
 ReleaseSRWLockExclusive
+GetPrivateProfileIntA
+WritePrivateProfileStringA
+LoadLibraryA
