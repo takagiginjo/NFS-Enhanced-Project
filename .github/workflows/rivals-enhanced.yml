@@ -1,0 +1,52 @@
+name: NFS Rivals Enhanced VMB
+on:
+  push:
+    branches: [rivals-unleashed-hybrid]
+    paths: ['unleashed/**', 'hybrid-source/**', 'rivals-enhanced/**', '.github/workflows/rivals-enhanced.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore vendored generated Zydis source
+        shell: pwsh
+        run: |
+          $parts = Get-ChildItem hybrid-source/unleashed.zip.part* | Sort-Object Name
+          $out = [System.IO.File]::Create((Join-Path $PWD 'unleashed-source.zip'))
+          try {
+            foreach ($part in $parts) {
+              $bytes = [System.IO.File]::ReadAllBytes($part.FullName)
+              $out.Write($bytes, 0, $bytes.Length)
+            }
+          } finally { $out.Dispose() }
+          if ((Get-FileHash unleashed-source.zip -Algorithm SHA256).Hash.ToLower() -ne "9b8d900bfdf9b05a1b1d60e7f350a3e691b5776173205a30800f927993098cac") { throw 'Archive checksum mismatch' }
+          Expand-Archive unleashed-source.zip -DestinationPath archived-vendor -Force
+          Copy-Item archived-vendor/unleashed/external/safetyhook/Zydis.c unleashed/external/safetyhook/Zydis.c
+      - run: cmake -S unleashed -B build-ru -A x64
+      - run: cmake --build build-ru --config Release --target rivals_dinput8 rivals_asi
+      - name: Fetch ReShade 6.7.3 SDK
+        run: |
+          git clone --depth 1 --branch v6.7.3 https://github.com/crosire/reshade.git rivals-enhanced/deps/reshade
+          git -C rivals-enhanced/deps/reshade submodule update --init --depth 1 deps/imgui
+      - run: git clone --depth 1 https://github.com/NVIDIA/DLSS.git rivals-enhanced/deps/ngx
+      - run: cmake -S rivals-enhanced -B build-rivals-enhanced -G "Visual Studio 17 2022" -A x64
+      - run: cmake --build build-rivals-enhanced --config Release
+      - name: Validate embedded HLSL
+        run: .\build-rivals-enhanced\Release\shader_check.exe unleashed/src/display/Tonemapper.cpp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rivals-Hybrid-025-EXP-ASI
+          path: |
+            build-rivals-enhanced/Release/*.addon64
+            build-ru/**/dinput8.dll
+            build-ru/**/RivalsUnleashed.asi
+            unleashed/config/RivalsUnleashed.ini
+            unleashed/LICENSE
+            unleashed/THIRD_PARTY_NOTICES.md
+            HYBRID.md
+          if-no-files-found: error
+
+# v0.3 validation

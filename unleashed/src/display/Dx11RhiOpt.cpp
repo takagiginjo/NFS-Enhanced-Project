@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: MIT
+#include "display/Dx11RhiOpt.h"
+
+#include "core/HookTransaction.h"
+#include "core/Logger.h"
+#include "core/Memory.h"
+#include "core/NoDestruct.h"
+#include "core/SehMemory.h"
+
+#pragma warning(push, 0)
+#include <safetyhook.hpp>
+#pragma warning(pop)
+
+#include <atomic>
+#include <cstdint>
+
+namespace ru::display {
+namespace {
+
+// SafetyHookMid pushes the trampoline address before `push rsp`, so ctx.rsp == orig_rsp - 8.
+constexpr uintptr_t kSafetyHookMidRspShift = sizeof(uintptr_t);
+
+// 1. Dx11RenderDevice::beginFrameAndWaitGpuFence (spin-loop .pdata chunk 0x1405E53A1..0x1405E5460):
+//   0x1405E53EB: initial ID3D11DeviceContext::GetData(pAsync, &done, 4, 0) (flushes once; kept intact)
+//   0x1405E543A: 89 6C 24 20        mov dword ptr [rsp+0x20], ebp   ; bug: Flags=0 flushes every spin iteration
+//   0x1405E543E: FF 90 E8 00 00 00  call qword ptr [rax+0xE8]       ; ID3D11DeviceContext::GetData
+//   0x1405E5444: 83 F8 01           cmp eax, 1                      ; S_FALSE
+constexpr uintptr_t kAddrGpuFenceSpinChunkBeg    = 0x1405E53A1ULL;
+constexpr uintptr_t kAddrGpuFenceSpinChunkEnd    = 0x1405E5460ULL;
+constexpr uintptr_t kAddrGpuFenceSpinGetDataCall = 0x1405E543EULL;
+
+constexpr uint8_t kSigGpuFenceSpinGetDataCall[9] = {
+    0xFF, 0x90, 0xE8, 0x00, 0x00, 0x00, // call qword ptr [rax+0xE8]
+    0x83, 0xF8, 0x01,                   // cmp eax, 1
+};
+
+constexpr uint32_t kD3d11AsyncGetDataDoNotFlush = 1u;
+
+// 2. DX11.1 CB offsetting & WRITE_NO_OVERWRITE instancing restoration:
+//   - Dx11RenderDevice::createDevice (.pdata 0x1405E99C0..0x1405EA699):
+//       0x1405EA2E7: 41 C6 86 E8 00 00 00 00  mov byte ptr [r14+0xE8], 0
+//     Unconditional kill-switch placed after the QI(ID3D11Device1/DeviceContext1) check;
+//     the safe else-branch fallback at 0x1405EA2DF stays intact when NOPing only 0x1405EA2E7.
+//   - DxConstantBufferPool::releaseMapping (.pdata 0x1405ED440..0x1405ED4CF):
+//       0x1405ED464: 74 63 -> 74 50 (je 0x1405ED4B6 unlock instead of 0x1405ED4C9 mutex leak)
+//       0x1405ED48D: 48 83 C4 20 5B C3 -> EB 27 90 90 90 90 (jmp 0x1405ED4B6 unlock)
+//   - DxConstantBufferPool::ctor (.pdata 0x1405E1860..0x1405E1A47):
+//       Leaves m_frameIndex (+0x28) uninitialized on heap allocation.
+constexpr uintptr_t kAddrCreateDeviceBegin       = 0x1405E99C0ULL;
+constexpr uintptr_t kAddrCreateDeviceEnd         = 0x1405EA699ULL;
+constexpr uintptr_t kAddrDx11Dot1KillSwitch      = 0x1405EA2E7ULL;
+
+constexpr uintptr_t kAddrCbPoolReleaseMapBegin   = 0x1405ED440ULL;
+constexpr uintptr_t kAddrCbPoolReleaseMapEnd     = 0x1405ED4CFULL;
+constexpr uintptr_t kAddrCbPoolLeakEmptyBranch   = 0x1405ED464ULL;
+constexpr uintptr_t kAddrCbPoolLeakNotFoundRet   = 0x1405ED48DULL;
+
+constexpr uintptr_t kAddrCbPoolCtorBegin         = 0x1405E1860ULL;
+constexpr uintptr_t kAddrCbPoolCtorEnd           = 0x1405E1A47ULL;
+
+constexpr uint8_t kExpectedDx11Dot1KillSwitch[8] = {
+    0x41, 0xC6, 0x86, 0xE8, 0x00, 0x00, 0x00, 0x00, // mov byte ptr [r14+0xE8], 0
+};
+constexpr uint8_t kNop8[8] = {
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+};
+
+constexpr uint8_t kExpectedCbPoolLeakEmpty[2]  = {0x74, 0x63}; // je 0x1405ED4C9
+constexpr uint8_t kPatchedCbPoolLeakEmpty[2]   = {0x74, 0x50}; // je 0x1405ED4B6
+
+constexpr uint8_t kExpectedCbPoolLeakReturn[6] = {0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3}; // add rsp,0x20; pop rbx; ret
+constexpr uint8_t kPatchedCbPoolLeakReturn[6]  = {0xEB, 0x27, 0x90, 0x90, 0x90, 0x90}; // jmp 0x1405ED4B6; nop4
+
+constexpr uint8_t kSigCbPoolCtor[16] = {
+    0x48, 0x89, 0x4C, 0x24, 0x08, // mov [rsp+8], rcx
+    0x55, 0x53, 0x56, 0x57,       // push rbp, rbx, rsi, rdi
+    0x41, 0x56,                   // push r14
+    0x48, 0x8B, 0xEC,             // mov rbp, rsp
+    0x48, 0x83,                   // sub rsp, 0x60
+};
+
+//   - WorldRenderer::buildDrawPasses (.pdata 0x1406ED890..0x1406F11C6):
+//       0x1406F0FEB calls ShaderSystem::dispatch(&JStack_310, ...), which under DX11.1 schedules
+//       (workerCount + 1) async DxShaderSystem::shaderProcessJob (0x140608510) jobs. Each worker
+//       immediately enters DxConstantBufferPool::allocate -> Dx11RenderDevice::acquireThreadOwnership.
+//       0x1406F101C..0x1406F1038 then waits on pending cull jobs (qStack_388) via waitForJob BEFORE
+//       releasing thread ownership at 0x1406F108F, causing an AB-BA worker-exhaustion deadlock if any
+//       cull job still needs a worker thread. Releasing thread ownership across 0x1406F101C..0x1406F1039
+//       eliminates the deadlock and lets shaderProcessJob run concurrently with cull waits.
+constexpr uintptr_t kGlobalDx11RenderDevicePtr       = 0x141D37498ULL;
+constexpr uintptr_t kAddrJobManagerWaitForJob        = 0x140134500ULL;
+constexpr uintptr_t kAddrBuildDrawPassesBegin        = 0x1406ED890ULL;
+constexpr uintptr_t kAddrBuildDrawPassesEnd          = 0x1406F11C6ULL;
+constexpr uintptr_t kAddrBuildDrawPassesWaitJobs     = 0x1406F101CULL;
+constexpr uintptr_t kAddrBuildDrawPassesWaitJobsDone = 0x1406F1039ULL;
+constexpr uintptr_t kJobHandleStrideBytes            = 0x18ULL;
+
+constexpr uint8_t kSigBuildDrawPassesWaitJobs[16] = {
+    0x49, 0x8B, 0xDC,             // mov rbx, r12
+    0x8B, 0xFA,                   // mov edi, edx
+    0x49, 0x8D, 0x0C, 0x18,       // lea rcx, [r8+rbx]
+    0xE8, 0xD6, 0x34, 0xA4, 0xFF, // call 0x140134500 (fb::JobManager::waitForJob)
+    0x48, 0x8D,                   // lea rbx, [rbx+0x18]
+};
+
+// 3. Dx11RenderContext::clear (.pdata 0x1405E71F0..0x1405E73BD):
+//   0x1405E722E..0x1405E730A constructs a stack fb::StringBuilder at [rsp+0x40], calls
+//   getName()/getColorTargetCount() in a loop to format "clear \"<name>\" C0|...", and
+//   never passes the string anywhere (dead debug marker). Inside that dead block,
+//   0x1405E727D zeroes ebp, which remains live at 0x1405E7310 and 0x1405E735E..0x1405E736A.
+//   We zero ebp, zero [rsp+0x40] (so ~StringBuilder @ 0x14013B500 sees bit 0 == 0 and is a
+//   no-op if C++ EH ever unwinds or during live patch/unpatch transitions), jump to 0x1405E730B,
+//   and NOP the epilogue ~StringBuilder call at 0x1405E738C.
+constexpr uintptr_t kAddrRenderCtxClearBegin     = 0x1405E71F0ULL;
+constexpr uintptr_t kAddrRenderCtxClearEnd       = 0x1405E73BDULL;
+constexpr uintptr_t kAddrRenderCtxClearSbStart   = 0x1405E722EULL;
+constexpr uintptr_t kAddrRenderCtxClearSbDtor    = 0x1405E738CULL;
+
+constexpr uint8_t kExpectedClearSbStart[16] = {
+    0x41, 0xB8, 0x80, 0x00, 0x00, 0x00, // mov r8d, 0x80
+    0x48, 0x8D, 0x54, 0x24, 0x58,       // lea rdx, [rsp+0x58]
+    0x48, 0x8D, 0x4C, 0x24, 0x40,       // lea rcx, [rsp+0x40]
+};
+constexpr uint8_t kPatchedClearSbStart[16] = {
+    0x31, 0xED,                         // xor ebp, ebp
+    0x48, 0x89, 0x6C, 0x24, 0x40,       // mov qword ptr [rsp+0x40], rbp
+    0xE9, 0xD1, 0x00, 0x00, 0x00,       // jmp 0x1405E730B
+    0x0F, 0x1F, 0x40, 0x00,             // nop dword ptr [rax]
+};
+
+constexpr uint8_t kExpectedClearSbDtor[10] = {
+    0x48, 0x8D, 0x4C, 0x24, 0x40,       // lea rcx, [rsp+0x40]
+    0xE8, 0x6A, 0x41, 0xB5, 0xFF,       // call 0x14013B500 (~StringBuilder)
+};
+constexpr uint8_t kPatchedClearSbDtor[10] = {
+    0x0F, 0x1F, 0x44, 0x00, 0x00,       // nop dword ptr [rax+rax]
+    0x0F, 0x1F, 0x44, 0x00, 0x00,       // nop dword ptr [rax+rax]
+};
+
+// 4. DX11 state cache +1 COM refcount leaks (STUT-15 / BW-15):
+//   On cache miss, each of the 4 DxStateCache::get*State methods and Dx11RenderContext::setSamplerState
+//   creates a fresh ID3D11*State via ID3D11Device::Create*State (refcount = 1), stores it in the cache
+//   slot (which only releases once on eviction/teardown), and then calls IUnknown::AddRef() a second
+//   time (refcount = 2). Cache hits return a raw borrowed pointer without AddRef, so callers never
+//   Release() the returned state object; the extra AddRef permanently leaks every created state object.
+struct StateCacheLeakSite {
+    const char* label;
+    uintptr_t   funcBegin;
+    uintptr_t   funcEnd;
+    uintptr_t   addRefSeqAddr;
+};
+
+constexpr StateCacheLeakSite kStateCacheLeakSites[5] = {
+    {"Dx11RhiOpt::getBlendStateLeak",        0x1405EE680ULL, 0x1405EE767ULL, 0x1405EE72AULL},
+    {"Dx11RhiOpt::getDepthStencilStateLeak", 0x1405EE880ULL, 0x1405EE957ULL, 0x1405EE91DULL},
+    {"Dx11RhiOpt::getRasterizerStateLeak",   0x1405EF780ULL, 0x1405EF85BULL, 0x1405EF821ULL},
+    {"Dx11RhiOpt::getSamplerStateLeak",      0x1405EF890ULL, 0x1405EF96EULL, 0x1405EF934ULL},
+    {"Dx11RhiOpt::setSamplerStateLeak",      0x1405F6A70ULL, 0x1405F6CF8ULL, 0x1405F6BAFULL},
+};
+
+constexpr uint8_t kExpectedExtraAddRef9[9] = {
+    0x48, 0x8B, 0x03, // mov rax, qword ptr [rbx]
+    0x48, 0x8B, 0xCB, // mov rcx, rbx
+    0xFF, 0x50, 0x08, // call qword ptr [rax+8]  ; IUnknown::AddRef
+};
+constexpr uint8_t kNop9[9] = {
+    0x0F, 0x1F, 0x44, 0x00, 0x00, // nop dword ptr [rax+rax]
+    0x0F, 0x1F, 0x40, 0x00,       // nop dword ptr [rax]
+};
+
+ru::NoDestruct<SafetyHookMid>    g_gpuFenceSpinHook{};
+ru::NoDestruct<SafetyHookInline> g_cbPoolCtorHook{};
+ru::NoDestruct<SafetyHookMid>    g_buildDrawPassesWaitHook{};
+std::atomic<uint32_t>            g_activeRhiOptCalls{0u};
+std::atomic<bool>                g_installed{false};
+std::atomic<bool>                g_dx11Dot1Restored{false};
+std::atomic<bool>                g_clearSbPatched{false};
+std::atomic<uint32_t>            g_stateLeakPatchedMask{0u};
+
+void OnGpuFenceSpinGetDataMid(SafetyHookContext& ctx) noexcept {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeRhiOptCalls);
+    const uintptr_t origRsp = ctx.rsp + kSafetyHookMidRspShift;
+    (void)ru::seh::WriteFieldSafeNoProtect<uint32_t>(origRsp + 0x20ULL, kD3d11AsyncGetDataDoNotFlush);
+}
+
+void* __fastcall Hooked_DxConstantBufferPoolCtor(void* self, void* device, void* allocator) {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeRhiOptCalls);
+    if (self) {
+        // Initialize uninitialized m_frameIndex (+0x28) + padding (+0x2C) before ctor runs.
+        (void)ru::seh::WriteFieldSafeNoProtect<uint64_t>(reinterpret_cast<uintptr_t>(self) + 0x28ULL, 0ULL);
+    }
+    if (*g_cbPoolCtorHook) {
+        return g_cbPoolCtorHook->call<void*>(self, device, allocator);
+    }
+    return self;
+}
+
+using FnRenderDeviceOwnership = void(__fastcall*)(void* device);
+using FnJobManagerWaitForJob  = void(__fastcall*)(void* jobHandle);
+
+void OnBuildDrawPassesWaitJobsMid(SafetyHookContext& ctx) noexcept {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeRhiOptCalls);
+
+    const uint32_t  count    = static_cast<uint32_t>(ctx.rdx & 0xFFFFFFFFULL);
+    const uintptr_t jobsBase = static_cast<uintptr_t>(ctx.r8);
+    const uintptr_t startOff = static_cast<uintptr_t>(ctx.r12);
+    if (count == 0u || !ru::seh::IsPlausibleUserPtr(jobsBase)) {
+        return;
+    }
+
+    uintptr_t devAddr     = 0ULL;
+    uintptr_t vtableAddr  = 0ULL;
+    uintptr_t acquireAddr = 0ULL;
+    uintptr_t releaseAddr = 0ULL;
+    if (!ru::seh::SafeReadPtr(kGlobalDx11RenderDevicePtr, devAddr) ||
+        !ru::seh::IsPlausibleUserPtr(devAddr) ||
+        !ru::seh::SafeReadPtr(devAddr, vtableAddr) ||
+        !ru::seh::IsPlausibleUserPtr(vtableAddr) ||
+        !ru::seh::SafeReadPtr(vtableAddr + 0x30ULL, acquireAddr) ||
+        !ru::seh::SafeReadPtr(vtableAddr + 0x38ULL, releaseAddr) ||
+        !ru::seh::IsPlausibleUserPtr(acquireAddr) ||
+        !ru::seh::IsPlausibleUserPtr(releaseAddr)) {
+        return;
+    }
+
+    auto* const dev        = reinterpret_cast<void*>(devAddr);
+    auto* const fnAcquire  = reinterpret_cast<FnRenderDeviceOwnership>(acquireAddr);
+    auto* const fnRelease  = reinterpret_cast<FnRenderDeviceOwnership>(releaseAddr);
+    auto* const fnWaitJob  = reinterpret_cast<FnJobManagerWaitForJob>(kAddrJobManagerWaitForJob);
+
+    fnRelease(dev);
+    for (uint32_t i = 0u; i < count; ++i) {
+        fnWaitJob(reinterpret_cast<void*>(jobsBase + startOff + static_cast<uintptr_t>(i) * kJobHandleStrideBytes));
+    }
+    fnAcquire(dev);
+
+    ctx.rip = kAddrBuildDrawPassesWaitJobsDone;
+}
+
+} // namespace
+
+void InstallDx11RhiOpt() noexcept {
+    if (g_installed.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    bool anyInstalled = false;
+
+    if (ru::hooks::VerifyFunctionPdataContaining(
+            kAddrGpuFenceSpinGetDataCall,
+            kAddrGpuFenceSpinChunkBeg,
+            kAddrGpuFenceSpinChunkEnd,
+            "Dx11RhiOpt::beginFrameAndWaitGpuFence",
+            true)) {
+        ru::hooks::HookTransaction fenceTx;
+        fenceTx.SetDrainCounter(&g_activeRhiOptCalls);
+        if (fenceTx.AddMidVerified(
+                g_gpuFenceSpinHook,
+                kAddrGpuFenceSpinGetDataCall,
+                kSigGpuFenceSpinGetDataCall,
+                sizeof(kSigGpuFenceSpinGetDataCall),
+                &OnGpuFenceSpinGetDataMid,
+                "Dx11RhiOpt::beginFrameAndWaitGpuFence")) {
+            fenceTx.Commit();
+            anyInstalled = true;
+            ru::log::Info("Dx11RhiOpt: beginFrameAndWaitGpuFence DONOTFLUSH armed @ 0x%llX",
+                          static_cast<unsigned long long>(kAddrGpuFenceSpinGetDataCall));
+        }
+    }
+
+    // Restore DX11.1 CB offsetting & WRITE_NO_OVERWRITE instancing atomically alongside
+    // the 3 retail DxConstantBufferPool bug fixes (both releaseMapping mutex leaks + ctor m_frameIndex)
+    // and the WorldRenderer::buildDrawPasses thread-ownership deadlock fix.
+    if (ru::hooks::VerifyFunctionPdataContaining(
+            kAddrDx11Dot1KillSwitch,
+            kAddrCreateDeviceBegin,
+            kAddrCreateDeviceEnd,
+            "Dx11RhiOpt::createDevice",
+            true) &&
+        ru::hooks::VerifyFunctionPdata(
+            kAddrCbPoolReleaseMapBegin,
+            kAddrCbPoolReleaseMapEnd,
+            "Dx11RhiOpt::DxConstantBufferPool::releaseMapping",
+            true) &&
+        ru::hooks::VerifyFunctionPdataContaining(
+            kAddrBuildDrawPassesWaitJobs,
+            kAddrBuildDrawPassesBegin,
+            kAddrBuildDrawPassesEnd,
+            "Dx11RhiOpt::WorldRenderer::buildDrawPasses",
+            true)) {
+        ru::hooks::HookTransaction dx111Tx;
+        dx111Tx.SetDrainCounter(&g_activeRhiOptCalls);
+        const bool ok =
+            dx111Tx.AddBytePatchVerified(
+                kAddrCbPoolLeakEmptyBranch,
+                kExpectedCbPoolLeakEmpty,
+                kPatchedCbPoolLeakEmpty,
+                sizeof(kPatchedCbPoolLeakEmpty),
+                "Dx11RhiOpt::cbPoolLeakEmpty") &&
+            dx111Tx.AddBytePatchVerified(
+                kAddrCbPoolLeakNotFoundRet,
+                kExpectedCbPoolLeakReturn,
+                kPatchedCbPoolLeakReturn,
+                sizeof(kPatchedCbPoolLeakReturn),
+                "Dx11RhiOpt::cbPoolLeakReturn") &&
+            dx111Tx.AddInlineVerified(
+                g_cbPoolCtorHook,
+                kAddrCbPoolCtorBegin,
+                kAddrCbPoolCtorEnd,
+                kSigCbPoolCtor,
+                sizeof(kSigCbPoolCtor),
+                reinterpret_cast<void*>(&Hooked_DxConstantBufferPoolCtor),
+                "Dx11RhiOpt::DxConstantBufferPool::ctor",
+                true) &&
+            dx111Tx.AddMidVerified(
+                g_buildDrawPassesWaitHook,
+                kAddrBuildDrawPassesWaitJobs,
+                kSigBuildDrawPassesWaitJobs,
+                sizeof(kSigBuildDrawPassesWaitJobs),
+                &OnBuildDrawPassesWaitJobsMid,
+                "Dx11RhiOpt::buildDrawPassesWaitReleaseOwnership") &&
+            dx111Tx.AddBytePatchVerified(
+                kAddrDx11Dot1KillSwitch,
+                kExpectedDx11Dot1KillSwitch,
+                kNop8,
+                sizeof(kNop8),
+                "Dx11RhiOpt::dx11Dot1KillSwitch");
+
+        if (ok) {
+            dx111Tx.Commit();
+            g_dx11Dot1Restored.store(true, std::memory_order_release);
+            anyInstalled = true;
+            ru::log::Info("Dx11RhiOpt: restored DX11.1 CB offsetting & WRITE_NO_OVERWRITE instancing (with DxConstantBufferPool & buildDrawPasses ownership fixes).");
+        } else {
+            dx111Tx.Rollback();
+            ru::log::Warn("Dx11RhiOpt: DX11.1 restoration verification failed; rolled back.");
+        }
+    }
+
+    if (ru::hooks::VerifyFunctionPdata(
+            kAddrRenderCtxClearBegin,
+            kAddrRenderCtxClearEnd,
+            "Dx11RhiOpt::Dx11RenderContext::clear",
+            true)) {
+        ru::hooks::HookTransaction clearTx;
+        // Apply entry skip (which zeroes [rsp+0x40]) first so any concurrent thread reaching
+        // 0x1405E738C before the second patch lands sees bit 0 == 0 in ~StringBuilder.
+        const bool ok =
+            clearTx.AddBytePatchVerified(
+                kAddrRenderCtxClearSbStart,
+                kExpectedClearSbStart,
+                kPatchedClearSbStart,
+                sizeof(kPatchedClearSbStart),
+                "Dx11RhiOpt::clearSkipStringBuilder") &&
+            clearTx.AddBytePatchVerified(
+                kAddrRenderCtxClearSbDtor,
+                kExpectedClearSbDtor,
+                kPatchedClearSbDtor,
+                sizeof(kPatchedClearSbDtor),
+                "Dx11RhiOpt::clearNopStringBuilderDtor");
+        if (ok) {
+            clearTx.Commit();
+            g_clearSbPatched.store(true, std::memory_order_release);
+            anyInstalled = true;
+            ru::log::Info("Dx11RhiOpt: skipped dead StringBuilder formatting in Dx11RenderContext::clear.");
+        } else {
+            clearTx.Rollback();
+            ru::log::Warn("Dx11RhiOpt: Dx11RenderContext::clear patch verification failed; rolled back.");
+        }
+    }
+
+    uint32_t leakMask = 0u;
+    uint32_t leakPatchedCount = 0u;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        const auto& site = kStateCacheLeakSites[i];
+        if (!ru::hooks::VerifyFunctionPdata(site.funcBegin, site.funcEnd, site.label, true)) {
+            continue;
+        }
+        ru::hooks::HookTransaction leakTx;
+        if (leakTx.AddBytePatchVerified(
+                site.addRefSeqAddr,
+                kExpectedExtraAddRef9,
+                kNop9,
+                sizeof(kNop9),
+                site.label)) {
+            leakTx.Commit();
+            leakMask |= (1u << i);
+            ++leakPatchedCount;
+            anyInstalled = true;
+        } else {
+            leakTx.Rollback();
+        }
+    }
+    if (leakPatchedCount != 0u) {
+        g_stateLeakPatchedMask.store(leakMask, std::memory_order_release);
+        ru::log::Info("Dx11RhiOpt: fixed %u/5 DX11 state cache +1 COM refcount leaks.", leakPatchedCount);
+    }
+
+    if (!anyInstalled) {
+        g_installed.store(false, std::memory_order_release);
+    }
+}
+
+void ShutdownDx11RhiOpt() noexcept {
+    if (!g_installed.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    // ShutdownDx11RhiOpt() assumes process teardown (the DLL is pinned for process lifetime in
+    // DllMain.cpp): once a DX11.1 Dx11RenderDevice has been created, reverting the createDevice
+    // kill-switch only affects future device creations, while disabling g_buildDrawPassesWaitHook
+    // would not be safe under live mid-process unload.
+    if (*g_cbPoolCtorHook) {
+        (void)g_cbPoolCtorHook->disable();
+    }
+    if (*g_buildDrawPassesWaitHook) {
+        (void)g_buildDrawPassesWaitHook->disable();
+    }
+    if (*g_gpuFenceSpinHook) {
+        (void)g_gpuFenceSpinHook->disable();
+    }
+
+    if (ru::hooks::DrainActiveCalls(g_activeRhiOptCalls, 1000)) {
+        if (*g_cbPoolCtorHook)          g_cbPoolCtorHook->reset();
+        if (*g_buildDrawPassesWaitHook) g_buildDrawPassesWaitHook->reset();
+        if (*g_gpuFenceSpinHook)        g_gpuFenceSpinHook->reset();
+    } else {
+        ru::log::Warn("Dx11RhiOpt: shutdown drain timed out; retaining disabled trampolines.");
+    }
+
+    if (g_dx11Dot1Restored.exchange(false, std::memory_order_acq_rel)) {
+        // Revert only the createDevice kill-switch; keep the two DxConstantBufferPool::releaseMapping
+        // mutex-leak bugfixes active in case a live DX11.1 pool still unwinds during process exit.
+        (void)ru::mem::PatchBytes(kAddrDx11Dot1KillSwitch, kExpectedDx11Dot1KillSwitch, sizeof(kExpectedDx11Dot1KillSwitch));
+    }
+
+    if (g_clearSbPatched.exchange(false, std::memory_order_acq_rel)) {
+        // Restore ~StringBuilder call first (safe because [rsp+0x40] was zeroed), then entry jump.
+        (void)ru::mem::PatchBytes(kAddrRenderCtxClearSbDtor, kExpectedClearSbDtor, sizeof(kExpectedClearSbDtor));
+        (void)ru::mem::PatchBytes(kAddrRenderCtxClearSbStart, kExpectedClearSbStart, sizeof(kExpectedClearSbStart));
+    }
+
+    const uint32_t leakMask = g_stateLeakPatchedMask.exchange(0u, std::memory_order_acq_rel);
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        if ((leakMask & (1u << i)) != 0u) {
+            (void)ru::mem::PatchBytes(
+                kStateCacheLeakSites[i].addRefSeqAddr,
+                kExpectedExtraAddRef9,
+                sizeof(kExpectedExtraAddRef9));
+        }
+    }
+}
+
+} // namespace ru::display

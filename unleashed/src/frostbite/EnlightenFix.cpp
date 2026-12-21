@@ -1,0 +1,992 @@
+// SPDX-License-Identifier: MIT
+#include "frostbite/EnlightenFix.h"
+
+#include "core/EngineSettings.h"
+#include "core/HookTransaction.h"
+#include "core/Logger.h"
+#include "core/Memory.h"
+#include "core/NoDestruct.h"
+#include "core/SehMemory.h"
+#include "display/D3d11Helpers.h"
+#include "gameplay/LoadingFix.h"
+#include "photomode/PhotoMode.h"
+
+#include <d3d11.h>
+#include <windows.h>
+
+#pragma warning(push, 0)
+#include <safetyhook.hpp>
+#pragma warning(pop)
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+
+namespace ru::frostbite {
+namespace {
+
+// Verified EnlightenDatabase::ctor in NFS14.exe v1.4.0.0 x64:
+// - .pdata: 0x1406853B0..0x140685806
+// - Stack TextureCreateDesc lives at [rbp - 0x39] (16-byte aligned):
+//     +0x10 (rbp - 0x29): uint32_t width
+//     +0x14 (rbp - 0x25): uint32_t height
+//     +0x20 (rbp - 0x19): uint32_t mipCount (= 1)
+//     +0x28 (rbp - 0x11): uint32_t format (0x0B RGBA8, 0x17 RG8, 0x0D R16)
+//     +0x34 (rbp - 0x05): uint32_t bindFlags (= 8, D3D11_BIND_SHADER_RESOURCE)
+//     +0x38 (rbp - 0x01): uint32_t initialDataCount (vanilla leaves 0)
+//     +0x40 (rbp + 0x07): const D3D11_SUBRESOURCE_DATA* pInitialData (vanilla leaves NULL)
+// - Dx11Texture::create (0x1405E8500) forwards desc+0x40 straight into
+//   ID3D11Device::CreateTexture2D when desc+0x38 != 0 and never frees or
+//   re-reads the pointer after CreateTexture2D returns (same pattern as
+//   ColorAtlas @ 0x14064C340).
+// - Vanilla EnlightenSystemInstance::init (0x14068A6A0) zeroes CPU chroma/luma
+//   buffers (0x00) and fills direction (0xFF), but never uploads them before
+//   newly streamed EnlightenDatabase sectors become renderable; shaders decode
+//   uninitialized VRAM in t12/t13 as g = 1 - r - b, producing cyan/pink noise
+//   on distant mountains for 1..N frames until the async Enlighten solver runs.
+// - All three mid-hook sites have >= 51 bytes with zero interior branch targets
+//   (clear through both 5B and 14B SafetyHook windows, strictly before call [rax+0x78]).
+constexpr uintptr_t kAddrEnlightenDbCtorStart = 0x1406853B0ULL;
+constexpr uintptr_t kAddrEnlightenDbCtorEnd   = 0x140685806ULL;
+constexpr uintptr_t kAddrCreateEnvTexHook     = 0x140685493ULL; // fmt 0x0B RGBA8 (4 Bpp, 0xFF)
+constexpr uintptr_t kAddrCreateChromaTexHook  = 0x1406854D8ULL; // fmt 0x17 RG8   (2 Bpp, 0x00)
+constexpr uintptr_t kAddrCreateLumaTexHook    = 0x140685520ULL; // fmt 0x0D R16   (2 Bpp, 0x00)
+
+// Verified EnlightenPointLightVisibility addresses (STUT-04):
+// - CopyResource callsite (.pdata 0x14068E060..0x14068E396):
+//     0x14068E31B: 4C 8B C0  mov r8, rax       (srcGpuTex: Dx11Texture*)
+//     0x14068E31E: 48 8B D3  mov rdx, rbx      (stockStagingTex: Dx11Texture*)
+//     0x14068E321: 49 8B CF  mov rcx, r15      (Dx11RenderContext*)
+//     0x14068E324: FF 57 60  call [rdi + 0x60] (copyTexture)
+//     0x14068E327: 41 FF C4  inc r12d          (skip target)
+// - getOrUpdateGpuVisibility (.pdata 0x140690350..0x140690419):
+//     Blocks Dx11Render on Dx11RenderDevice::lock(MAP_READ, 0) every frame per visible spotlight.
+// - EnlightenPointLightVisibility::~dtor (.pdata 0x140687020..0x140687102):
+//     Releases per-manager 4-slot staging rings cleanly with zero COM leaks.
+constexpr uintptr_t kAddrVisCopyFuncBegin     = 0x14068E060ULL;
+constexpr uintptr_t kAddrVisCopyFuncEnd       = 0x14068E396ULL;
+constexpr uintptr_t kAddrVisCopyMidSite       = 0x14068E31BULL;
+constexpr uintptr_t kAddrVisCopySkipTarget    = 0x14068E327ULL;
+
+constexpr uintptr_t kAddrVisGetOrUpdateBegin  = 0x140690350ULL;
+constexpr uintptr_t kAddrVisGetOrUpdateEnd    = 0x140690419ULL;
+
+constexpr uintptr_t kAddrVisDtorBegin         = 0x140687020ULL;
+constexpr uintptr_t kAddrVisDtorEnd           = 0x140687102ULL;
+
+// Verified EnlightenRuntime::update non-blocking radiosity wait (STUT-05):
+// - EnlightenRuntime::update (.pdata 0x14068E3A0..0x14068EF04):
+//     0x14068E425: Mutex::lock(rbx = this + 0xD70)
+//     0x14068E432: isJobHandleValid(r14 = this + 0x20) -> je 0x14068E44F
+//     0x14068E43E: isJobFinished(r14)                  -> jne 0x14068E44F
+//     0x14068E447: 49 8B CE        mov rcx, r14
+//     0x14068E44A: E8 B1 60 AA FF  call JobManager::waitForJob (0x140134500)
+//     0x14068EECD: 48 85 DB 74 08 48 8B CB E8 B6 59 AD FF  test rbx,rbx; je epilogue; Mutex::unlock(rbx)
+// - EnlightenRuntime::~EnlightenRuntime (.pdata 0x1406871A0..0x1406874AF):
+//     Frees [this+0x3F8..0x470] and [this+0x180] without joining jobHandle (+0x20).
+//     We guard ~dtor with JobManager::waitForJob(this+0x20) so deferring update
+//     can never leave an in-flight radiosity job alive across runtime destruction.
+constexpr uintptr_t kAddrEnlightenUpdateBegin = 0x14068E3A0ULL;
+constexpr uintptr_t kAddrEnlightenUpdateEnd   = 0x14068EF04ULL;
+constexpr uintptr_t kAddrRadiosityWaitSite    = 0x14068E447ULL;
+constexpr uintptr_t kAddrRadiosityUnlockExit  = 0x14068EECDULL;
+
+constexpr uintptr_t kAddrEnlightenDtorBegin   = 0x1406871A0ULL;
+constexpr uintptr_t kAddrEnlightenDtorEnd     = 0x1406874AFULL;
+
+// EnlightenRuntime::removeDatabase (0x140690FE0, chunk1 .pdata 0x140690FF8..0x1406910A8):
+//   0x14069100D: call Mutex::lock(rbx = this + 0xD70)
+//   0x140691012: 48 8B 87 08 01 00 00  mov rax, [rdi + 0x108]
+//   0x140691019: 33 ED                 xor ebp, ebp
+// Called from EnlightenDatabase::~dtor (0x1406908B7) on sublevel unload without joining
+// jobHandle (+0x20). Waiting at 0x140691012 (after m_mutex is locked, matching
+// EnlightenRuntime::update's exact lock order) prevents any deferred radiosity job from
+// reading freed EnlightenDatabase arrays.
+constexpr uintptr_t kAddrEnlightenRemoveDbChunkBeg = 0x140690FF8ULL;
+constexpr uintptr_t kAddrEnlightenRemoveDbChunkEnd = 0x1406910A8ULL;
+constexpr uintptr_t kAddrEnlightenRemoveDbWaitMid  = 0x140691012ULL;
+
+constexpr uintptr_t kAddrJobManagerWaitForJob    = 0x140134500ULL;
+constexpr uintptr_t kAddrJobManagerWaitForJobEnd = 0x140134531ULL;
+
+constexpr uintptr_t kOffEnlightenJobHandle    = 0x0020ULL;
+constexpr uintptr_t kOffEnlightenMutex        = 0x0D70ULL;
+constexpr uint32_t  kMaxDefersPerRadiosityJob = 3u;
+
+using FnJobManagerWaitForJob = void(__fastcall*)(void* jobHandle);
+
+constexpr uintptr_t kGlobalDx11RenderDevice   = 0x141D37498ULL;
+constexpr uintptr_t kOffDx11DeviceImmCtx      = 0x00F8ULL; // ID3D11DeviceContext* (verified @ 0x1405EA232)
+constexpr uintptr_t kOffDx11CtxD3dContext     = 0x0018ULL; // ID3D11DeviceContext* (verified @ 0x1405F64B9)
+constexpr uintptr_t kOffDx11TexD3dResource    = 0x0098ULL; // ID3D11Texture2D*
+
+constexpr uint32_t kVisRingDepth              = 4u;
+constexpr uint32_t kMaxVisRingEntries         = 16u; // At most 4 slots per manager
+
+using FnDeviceOwnershipOp = void(__fastcall*)(void*);
+
+constexpr uint32_t kMaxAtlasDim        = 4096u;
+constexpr size_t   kCommitGranularity  = 64u * 1024u;
+constexpr size_t   kMaxZeroAtlasBytes  = static_cast<size_t>(kMaxAtlasDim) * kMaxAtlasDim * 2u; // 32 MiB reserved
+constexpr size_t   kMaxFfAtlasBytes    = static_cast<size_t>(kMaxAtlasDim) * kMaxAtlasDim * 4u; // 64 MiB reserved
+constexpr uint32_t kSubresRingCount    = 64u;
+
+struct SubresourceData {
+    const void* pSysMem;
+    uint32_t    sysMemPitch;
+    uint32_t    sysMemSlicePitch;
+};
+static_assert(sizeof(SubresourceData) == 16u);
+static_assert(std::is_trivially_copyable_v<SubresourceData>);
+
+struct AtlasFillBuffer {
+    uint8_t*            base          = nullptr;
+    size_t              reservedBytes = 0u;
+    std::atomic<size_t> committedBytes{0u};
+    uint8_t             fillByte      = 0u;
+};
+
+static_assert(std::is_trivially_destructible_v<ru::NoDestruct<SafetyHookMid>>);
+static_assert(std::is_trivially_destructible_v<ru::NoDestruct<SafetyHookInline>>);
+ru::NoDestruct<SafetyHookMid>    g_createEnvTexHook{};
+ru::NoDestruct<SafetyHookMid>    g_createChromaTexHook{};
+ru::NoDestruct<SafetyHookMid>    g_createLumaTexHook{};
+ru::NoDestruct<SafetyHookMid>    g_visCopyMidHook{};
+ru::NoDestruct<SafetyHookInline> g_visGetOrUpdateHook{};
+ru::NoDestruct<SafetyHookInline> g_visDtorHook{};
+ru::NoDestruct<SafetyHookMid>    g_radiosityWaitMidHook{};
+ru::NoDestruct<SafetyHookMid>    g_enlightenRemoveDbMidHook{};
+ru::NoDestruct<SafetyHookInline> g_enlightenDtorHook{};
+std::atomic<uint32_t>            g_activeEnlightenCalls{0u};
+std::atomic<uint32_t>            g_initializedTexCount{0u};
+std::atomic<bool>                g_warnedOversized{false};
+std::atomic<bool>                g_waitForJobVerified{false};
+
+// Render-thread-only state (EnlightenRuntime::update runs exclusively on Dx11Render under m_ownershipMutex).
+struct RadiosityDeferState {
+    uintptr_t runtimePtr = 0u;
+    uint64_t  handle0    = 0u;
+    uint64_t  handle1    = 0u;
+    uint64_t  handle2    = 0u;
+    uint32_t  deferCount = 0u;
+};
+RadiosityDeferState g_radiosityDeferState{};
+
+struct VisStagingRingEntry {
+    uintptr_t                                       visMgr = 0;
+    uintptr_t                                       stockStagingTex = 0;
+    std::array<ID3D11Texture2D*, kVisRingDepth>     ring{};
+    UINT                                            width = 0;
+    UINT                                            height = 0;
+    DXGI_FORMAT                                     format = DXGI_FORMAT_UNKNOWN;
+    uint64_t                                        writeSeq = 0;
+    uint64_t                                        readSeq = 0;
+    bool                                            inUse = false;
+};
+
+SRWLOCK                                                g_visRingLock = SRWLOCK_INIT;
+std::array<VisStagingRingEntry, kMaxVisRingEntries>    g_visRingEntries{};
+
+SRWLOCK         g_atlasBufLock = SRWLOCK_INIT;
+AtlasFillBuffer g_zeroAtlasBuf{nullptr, 0u, {0u}, 0x00u};
+AtlasFillBuffer g_ffAtlasBuf{nullptr, 0u, {0u}, 0xFFu};
+
+SubresourceData       g_subresRing[kSubresRingCount]{};
+std::atomic<uint32_t> g_subresCursor{0u};
+
+bool ReserveAtlasBuffer(AtlasFillBuffer& buf, size_t maxBytes, uint8_t fillByte) noexcept {
+    void* mem = VirtualAlloc(nullptr, maxBytes, MEM_RESERVE, PAGE_READWRITE);
+    if (!mem) {
+        return false;
+    }
+    buf.base          = static_cast<uint8_t*>(mem);
+    buf.reservedBytes = maxBytes;
+    buf.fillByte      = fillByte;
+    buf.committedBytes.store(0u, std::memory_order_release);
+    return true;
+}
+
+void ReleaseAtlasBuffer(AtlasFillBuffer& buf) noexcept {
+    AcquireSRWLockExclusive(&g_atlasBufLock);
+    uint8_t* mem = buf.base;
+    buf.base          = nullptr;
+    buf.reservedBytes = 0u;
+    buf.committedBytes.store(0u, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_atlasBufLock);
+    if (mem) {
+        VirtualFree(mem, 0, MEM_RELEASE);
+    }
+}
+
+// Monotonically commits pages from a fixed MEM_RESERVE base so base never moves
+// and already-committed bytes stay readable without locking during CreateTexture2D.
+const void* EnsureAtlasFillData(AtlasFillBuffer& buf, size_t neededBytes) noexcept {
+    if (neededBytes == 0u || neededBytes > buf.reservedBytes || !buf.base) {
+        return nullptr;
+    }
+    if (buf.committedBytes.load(std::memory_order_acquire) >= neededBytes) {
+        return buf.base;
+    }
+
+    AcquireSRWLockExclusive(&g_atlasBufLock);
+    const size_t cur = buf.committedBytes.load(std::memory_order_relaxed);
+    if (!buf.base || neededBytes > buf.reservedBytes) {
+        ReleaseSRWLockExclusive(&g_atlasBufLock);
+        return nullptr;
+    }
+    if (cur < neededBytes) {
+        size_t target = (neededBytes + (kCommitGranularity - 1u)) & ~(kCommitGranularity - 1u);
+        if (target > buf.reservedBytes) {
+            target = buf.reservedBytes;
+        }
+        const size_t delta = target - cur;
+        void* committed = VirtualAlloc(buf.base + cur, delta, MEM_COMMIT, PAGE_READWRITE);
+        if (!committed) {
+            ReleaseSRWLockExclusive(&g_atlasBufLock);
+            return nullptr;
+        }
+        if (buf.fillByte != 0u) {
+            std::memset(buf.base + cur, buf.fillByte, delta);
+        }
+        buf.committedBytes.store(target, std::memory_order_release);
+    }
+    const void* result = buf.base;
+    ReleaseSRWLockExclusive(&g_atlasBufLock);
+    return result;
+}
+
+void ClearInitialDataFields(uintptr_t rbp) noexcept {
+    const uint32_t zeroCount = 0u;
+    const uintptr_t nullPtr  = 0ULL;
+    (void)ru::seh::WriteFieldSafeNoProtect(rbp - 0x01ULL, zeroCount);
+    (void)ru::seh::WriteFieldSafeNoProtect(rbp + 0x07ULL, nullPtr);
+}
+
+void PatchEnlightenAtlasInitialData(SafetyHookContext& ctx, uint32_t bytesPerPixel, AtlasFillBuffer& fillBuf) noexcept {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeEnlightenCalls);
+
+    const uintptr_t rbp = ctx.rbp;
+    if (rbp < 0x39ULL || !ru::seh::IsPlausibleUserPtr(rbp - 0x39ULL)) {
+        return;
+    }
+
+    uint32_t width  = 0u;
+    uint32_t height = 0u;
+    if (!ru::seh::SafeReadU32(rbp - 0x29ULL, width) ||
+        !ru::seh::SafeReadU32(rbp - 0x25ULL, height)) {
+        ClearInitialDataFields(rbp);
+        return;
+    }
+
+    if (width == 0u || height == 0u || width > kMaxAtlasDim || height > kMaxAtlasDim) {
+        ClearInitialDataFields(rbp);
+        if (!g_warnedOversized.exchange(true, std::memory_order_relaxed)) {
+            log::Warn("EnlightenFix: skipped initial data for out-of-range atlas (%ux%u, bpp=%u).",
+                      width, height, bytesPerPixel);
+        }
+        return;
+    }
+
+    const size_t rowPitch   = static_cast<size_t>(width) * static_cast<size_t>(bytesPerPixel);
+    const size_t totalBytes = rowPitch * static_cast<size_t>(height);
+    const void* sysMem      = EnsureAtlasFillData(fillBuf, totalBytes);
+    if (!sysMem) {
+        ClearInitialDataFields(rbp);
+        return;
+    }
+
+    const uint32_t slotIdx = g_subresCursor.fetch_add(1u, std::memory_order_relaxed) & (kSubresRingCount - 1u);
+    SubresourceData& slot  = g_subresRing[slotIdx];
+    slot.pSysMem           = sysMem;
+    slot.sysMemPitch       = static_cast<uint32_t>(rowPitch);
+    slot.sysMemSlicePitch  = 0u;
+
+    const uint32_t initCount = 1u;
+    const uintptr_t dataPtr  = reinterpret_cast<uintptr_t>(&slot);
+    if (!ru::seh::WriteFieldSafeNoProtect(rbp - 0x01ULL, initCount) ||
+        !ru::seh::WriteFieldSafeNoProtect(rbp + 0x07ULL, dataPtr)) {
+        ClearInitialDataFields(rbp);
+        return;
+    }
+
+    const uint32_t count = g_initializedTexCount.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    if (count == 1u) {
+        log::Info("EnlightenFix: initialized first streaming EnlightenDatabase GPU atlas (%ux%u, bpp=%u, fill=0x%02X).",
+                  width, height, bytesPerPixel, static_cast<unsigned>(fillBuf.fillByte));
+    }
+}
+
+void OnEnlightenCreateEnvTex(SafetyHookContext& ctx) {
+    PatchEnlightenAtlasInitialData(ctx, 4u, g_ffAtlasBuf);
+}
+
+void OnEnlightenCreateChromaTex(SafetyHookContext& ctx) {
+    PatchEnlightenAtlasInitialData(ctx, 2u, g_zeroAtlasBuf);
+}
+
+void OnEnlightenCreateLumaTex(SafetyHookContext& ctx) {
+    PatchEnlightenAtlasInitialData(ctx, 2u, g_zeroAtlasBuf);
+}
+
+void ReleaseVisRingTextures(std::array<ID3D11Texture2D*, kVisRingDepth>& ring) noexcept {
+    for (auto*& tex : ring) {
+        ru::display::SafeRelease(tex);
+    }
+}
+
+void ReleaseAllVisRingsForManager(uintptr_t visMgr, bool releaseAll) noexcept {
+    std::array<ID3D11Texture2D*, kMaxVisRingEntries * kVisRingDepth> toRelease{};
+    size_t releaseCount = 0u;
+
+    AcquireSRWLockExclusive(&g_visRingLock);
+    for (auto& entry : g_visRingEntries) {
+        if (!entry.inUse) {
+            continue;
+        }
+        if (releaseAll || entry.visMgr == visMgr) {
+            for (auto*& tex : entry.ring) {
+                if (tex != nullptr && releaseCount < toRelease.size()) {
+                    toRelease[releaseCount++] = tex;
+                    tex = nullptr;
+                }
+            }
+            entry.visMgr          = 0;
+            entry.stockStagingTex = 0;
+            entry.width           = 0;
+            entry.height          = 0;
+            entry.format          = DXGI_FORMAT_UNKNOWN;
+            entry.writeSeq        = 0;
+            entry.readSeq         = 0;
+            entry.inUse           = false;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_visRingLock);
+
+    for (size_t i = 0u; i < releaseCount; ++i) {
+        toRelease[i]->Release();
+    }
+}
+
+bool EnsureVisRingAllocated(
+    VisStagingRingEntry& entry,
+    ID3D11DeviceContext* d3dCtx,
+    const D3D11_TEXTURE2D_DESC& srcDesc) noexcept {
+    if (entry.ring[0] != nullptr &&
+        entry.width == srcDesc.Width &&
+        entry.height == srcDesc.Height &&
+        entry.format == srcDesc.Format) {
+        return true;
+    }
+
+    ReleaseVisRingTextures(entry.ring);
+    entry.writeSeq = 0;
+    entry.readSeq  = 0;
+    entry.width    = 0;
+    entry.height   = 0;
+    entry.format   = DXGI_FORMAT_UNKNOWN;
+
+    ID3D11Device* dev = nullptr;
+    d3dCtx->GetDevice(&dev);
+    if (!dev) {
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width              = srcDesc.Width;
+    desc.Height             = srcDesc.Height;
+    desc.MipLevels          = 1u;
+    desc.ArraySize          = 1u;
+    desc.Format             = srcDesc.Format;
+    desc.SampleDesc.Count   = 1u;
+    desc.SampleDesc.Quality = 0u;
+    desc.Usage              = D3D11_USAGE_STAGING;
+    desc.BindFlags          = 0u;
+    desc.CPUAccessFlags     = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags          = 0u;
+
+    bool allOk = true;
+    for (uint32_t i = 0u; i < kVisRingDepth; ++i) {
+        if (FAILED(dev->CreateTexture2D(&desc, nullptr, &entry.ring[i])) || entry.ring[i] == nullptr) {
+            allOk = false;
+            break;
+        }
+    }
+    dev->Release();
+
+    if (!allOk) {
+        ReleaseVisRingTextures(entry.ring);
+        return false;
+    }
+
+    entry.width  = srcDesc.Width;
+    entry.height = srcDesc.Height;
+    entry.format = srcDesc.Format;
+    return true;
+}
+
+void OnVisCopyMid(SafetyHookContext& ctx) noexcept {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeEnlightenCalls);
+
+    const uintptr_t visMgr          = ctx.r14;
+    const uintptr_t renderCtx       = ctx.r15;
+    const uintptr_t srcDx11Tex      = ctx.rax;
+    const uintptr_t stockStagingTex = ctx.rbx;
+    if (!ru::seh::IsPlausibleUserPtr(visMgr) ||
+        !ru::seh::IsPlausibleUserPtr(renderCtx) ||
+        !ru::seh::IsPlausibleUserPtr(srcDx11Tex) ||
+        !ru::seh::IsPlausibleUserPtr(stockStagingTex)) {
+        return;
+    }
+
+    uintptr_t d3dCtxPtr = 0;
+    uintptr_t srcTexPtr = 0;
+    if (!ru::seh::SafeReadPtr(renderCtx + kOffDx11CtxD3dContext, d3dCtxPtr) ||
+        !ru::seh::SafeReadPtr(srcDx11Tex + kOffDx11TexD3dResource, srcTexPtr) ||
+        !ru::seh::IsPlausibleUserPtr(d3dCtxPtr) ||
+        !ru::seh::IsPlausibleUserPtr(srcTexPtr)) {
+        return;
+    }
+
+    auto* d3dCtx    = reinterpret_cast<ID3D11DeviceContext*>(d3dCtxPtr);
+    auto* srcD3dTex = reinterpret_cast<ID3D11Texture2D*>(srcTexPtr);
+
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    srcD3dTex->GetDesc(&srcDesc);
+    if (srcDesc.Width == 0u || srcDesc.Height == 0u || srcDesc.Format != DXGI_FORMAT_R8_UNORM) {
+        return;
+    }
+
+    // Lock ordering: Dx11RenderDevice::m_ownershipMutex (already held on Dx11Render) -> g_visRingLock.
+    AcquireSRWLockExclusive(&g_visRingLock);
+    VisStagingRingEntry* target = nullptr;
+    VisStagingRingEntry* freeSlot = nullptr;
+    for (auto& entry : g_visRingEntries) {
+        if (entry.inUse && entry.visMgr == visMgr && entry.stockStagingTex == stockStagingTex) {
+            target = &entry;
+            break;
+        }
+        if (!entry.inUse && !freeSlot) {
+            freeSlot = &entry;
+        }
+    }
+    if (!target && freeSlot) {
+        target                  = freeSlot;
+        target->visMgr          = visMgr;
+        target->stockStagingTex = stockStagingTex;
+        target->inUse           = true;
+        target->writeSeq        = 0;
+        target->readSeq         = 0;
+    }
+
+    bool copied = false;
+    if (target && EnsureVisRingAllocated(*target, d3dCtx, srcDesc)) {
+        if (target->writeSeq >= target->readSeq + kVisRingDepth) {
+            target->readSeq = target->writeSeq - (kVisRingDepth - 1u);
+        }
+        ID3D11Texture2D* dstStaging = target->ring[static_cast<size_t>(target->writeSeq & (kVisRingDepth - 1u))];
+        if (dstStaging) {
+            d3dCtx->CopyResource(dstStaging, srcD3dTex);
+            ++target->writeSeq;
+            copied = true;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_visRingLock);
+
+    if (copied) {
+        ctx.rip = kAddrVisCopySkipTarget;
+    }
+}
+
+void* __fastcall Hooked_GetOrUpdateGpuVisibility(void* visMgrPtr, uint16_t lightId) {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeEnlightenCalls);
+    if (!*g_visGetOrUpdateHook) {
+        return nullptr;
+    }
+    const uintptr_t visMgr = reinterpret_cast<uintptr_t>(visMgrPtr);
+    if (!ru::seh::IsPlausibleUserPtr(visMgr)) {
+        return g_visGetOrUpdateHook->call<void*>(visMgrPtr, lightId);
+    }
+
+    uintptr_t slotsBeg = 0;
+    uintptr_t slotsEnd = 0;
+    uint32_t  mirrorBytes = 0;
+    if (!ru::seh::SafeReadPtr(visMgr + 0x38ULL, slotsBeg) ||
+        !ru::seh::SafeReadPtr(visMgr + 0x40ULL, slotsEnd) ||
+        !ru::seh::SafeReadU32(visMgr + 0x08ULL, mirrorBytes) ||
+        slotsEnd < slotsBeg) {
+        return g_visGetOrUpdateHook->call<void*>(visMgrPtr, lightId);
+    }
+
+    const size_t slotCount = static_cast<size_t>((slotsEnd - slotsBeg) >> 5u);
+    if (slotCount == 0u || !ru::seh::IsPlausibleUserPtr(slotsBeg)) {
+        return nullptr;
+    }
+    if (slotCount > 64u) {
+        return g_visGetOrUpdateHook->call<void*>(visMgrPtr, lightId);
+    }
+
+    uintptr_t matchedSlot = 0;
+    for (size_t i = 0u; i < slotCount; ++i) {
+        const uintptr_t slotAddr = slotsBeg + (i << 5u);
+        uint32_t idWord = 0;
+        if (ru::seh::SafeReadU32(slotAddr + 0x18ULL, idWord) &&
+            static_cast<uint16_t>(idWord & 0xFFFFu) == lightId) {
+            matchedSlot = slotAddr;
+            break;
+        }
+    }
+    if (!matchedSlot) {
+        return nullptr;
+    }
+
+    uintptr_t stockStagingTex = 0;
+    uintptr_t cpuMirrorAddr   = 0;
+    if (!ru::seh::SafeReadPtr(matchedSlot + 0x08ULL, stockStagingTex) ||
+        !ru::seh::SafeReadPtr(matchedSlot + 0x10ULL, cpuMirrorAddr) ||
+        !ru::seh::IsPlausibleUserPtr(cpuMirrorAddr)) {
+        return g_visGetOrUpdateHook->call<void*>(visMgrPtr, lightId);
+    }
+
+    uintptr_t dx11Dev = 0;
+    uintptr_t dx11DevVtbl = 0;
+    uintptr_t lockFnAddr = 0;
+    uintptr_t unlockFnAddr = 0;
+    uintptr_t immCtxAddr = 0;
+    if (!ru::seh::SafeReadPtr(kGlobalDx11RenderDevice, dx11Dev) ||
+        !ru::seh::IsPlausibleUserPtr(dx11Dev) ||
+        !ru::seh::SafeReadPtr(dx11Dev, dx11DevVtbl) ||
+        !ru::seh::SafeReadPtr(dx11DevVtbl + 0x30ULL, lockFnAddr) ||
+        !ru::seh::SafeReadPtr(dx11DevVtbl + 0x38ULL, unlockFnAddr) ||
+        !ru::seh::SafeReadPtr(dx11Dev + kOffDx11DeviceImmCtx, immCtxAddr) ||
+        !ru::seh::IsPlausibleUserPtr(immCtxAddr)) {
+        return g_visGetOrUpdateHook->call<void*>(visMgrPtr, lightId);
+    }
+
+    auto* const d3dCtx = reinterpret_cast<ID3D11DeviceContext*>(immCtxAddr);
+    auto* const devObj = reinterpret_cast<void*>(dx11Dev);
+    const auto acquireOwnership = reinterpret_cast<FnDeviceOwnershipOp>(lockFnAddr);
+    const auto releaseOwnership = reinterpret_cast<FnDeviceOwnershipOp>(unlockFnAddr);
+
+    // Lock ordering matches OnVisCopyMid: Dx11RenderDevice::m_ownershipMutex -> g_visRingLock.
+    acquireOwnership(devObj);
+    AcquireSRWLockExclusive(&g_visRingLock);
+
+    bool handledByRing = false;
+    for (auto& entry : g_visRingEntries) {
+        if (!entry.inUse || entry.visMgr != visMgr || entry.stockStagingTex != stockStagingTex) {
+            continue;
+        }
+        handledByRing = true;
+        if (entry.writeSeq > entry.readSeq && entry.width > 0u && entry.height > 0u && mirrorBytes > 0u) {
+            // Probe newest-first with D3D11_MAP_FLAG_DO_NOT_WAIT so we copy the freshest
+            // completed GPU snapshot with zero pipeline stall, or keep the prior cpuMirror.
+            const uint64_t newest = entry.writeSeq - 1u;
+            const uint64_t oldest = (entry.writeSeq > kVisRingDepth)
+                                        ? std::max(entry.readSeq, entry.writeSeq - kVisRingDepth)
+                                        : entry.readSeq;
+            for (uint64_t seq = newest;; --seq) {
+                ID3D11Texture2D* tex = entry.ring[static_cast<size_t>(seq & (kVisRingDepth - 1u))];
+                if (tex != nullptr) {
+                    D3D11_MAPPED_SUBRESOURCE mapped{};
+                    const HRESULT hr = d3dCtx->Map(
+                        tex,
+                        0u,
+                        D3D11_MAP_READ,
+                        D3D11_MAP_FLAG_DO_NOT_WAIT,
+                        &mapped);
+                    if (SUCCEEDED(hr)) {
+                        if (mapped.pData != nullptr) {
+                            auto* dst = reinterpret_cast<uint8_t*>(cpuMirrorAddr);
+                            const auto* src = static_cast<const uint8_t*>(mapped.pData);
+                            const UINT rowBytes = entry.width;
+                            const UINT maxRows = std::min<UINT>(entry.height, mirrorBytes / rowBytes);
+                            for (UINT y = 0u; y < maxRows; ++y) {
+                                std::memcpy(dst + static_cast<size_t>(y) * rowBytes,
+                                            src + static_cast<size_t>(y) * mapped.RowPitch,
+                                            rowBytes);
+                            }
+                            entry.readSeq = seq + 1u;
+                        }
+                        d3dCtx->Unmap(tex, 0u);
+                        if (mapped.pData != nullptr) {
+                            break;
+                        }
+                    }
+                }
+                if (seq == oldest) {
+                    break;
+                }
+            }
+        }
+        break;
+    }
+
+    ReleaseSRWLockExclusive(&g_visRingLock);
+    releaseOwnership(devObj);
+
+    if (handledByRing) {
+        return reinterpret_cast<void*>(cpuMirrorAddr);
+    }
+    return g_visGetOrUpdateHook->call<void*>(visMgrPtr, lightId);
+}
+
+void __fastcall Hooked_VisManagerDtor(void* visMgrPtr) {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeEnlightenCalls);
+    if (visMgrPtr) {
+        ReleaseAllVisRingsForManager(reinterpret_cast<uintptr_t>(visMgrPtr), false);
+    }
+    if (*g_visDtorHook) {
+        g_visDtorHook->call<void>(visMgrPtr);
+    }
+}
+
+void OnRadiosityWaitMid(SafetyHookContext& ctx) noexcept {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeEnlightenCalls);
+
+    const uintptr_t runtimePtr = ctx.r15;
+    const uintptr_t handlePtr  = ctx.r14;
+    if (!ru::seh::IsPlausibleUserPtr(runtimePtr) ||
+        handlePtr != runtimePtr + kOffEnlightenJobHandle ||
+        ctx.rbx != runtimePtr + kOffEnlightenMutex) {
+        return;
+    }
+
+    // Always join synchronously during loading/level transitions, non-gameplay states, or Photo Mode.
+    if (!engine::IsGameplaySimActive() ||
+        gameplay::IsLoadingBurstWindowActive() ||
+        photomode::IsPhotoModeActive()) {
+        g_radiosityDeferState = RadiosityDeferState{};
+        return;
+    }
+
+    uintptr_t h0 = 0u;
+    uintptr_t h1 = 0u;
+    uintptr_t h2 = 0u;
+    if (!ru::seh::SafeReadPtr(handlePtr + 0x00ULL, h0) ||
+        !ru::seh::SafeReadPtr(handlePtr + 0x08ULL, h1) ||
+        !ru::seh::SafeReadPtr(handlePtr + 0x10ULL, h2)) {
+        return;
+    }
+
+    if (g_radiosityDeferState.runtimePtr != runtimePtr ||
+        g_radiosityDeferState.handle0 != h0 ||
+        g_radiosityDeferState.handle1 != h1 ||
+        g_radiosityDeferState.handle2 != h2) {
+        g_radiosityDeferState.runtimePtr = runtimePtr;
+        g_radiosityDeferState.handle0    = h0;
+        g_radiosityDeferState.handle1    = h1;
+        g_radiosityDeferState.handle2    = h2;
+        g_radiosityDeferState.deferCount = 0u;
+    }
+
+    if (g_radiosityDeferState.deferCount < kMaxDefersPerRadiosityJob) {
+        ++g_radiosityDeferState.deferCount;
+        // Skip blocking waitForJob + atlas upload + re-dispatch for this frame;
+        // jump directly to 0x14068EECD to release EnlightenRuntime::m_mutex (rbx) cleanly.
+        ctx.rip = kAddrRadiosityUnlockExit;
+    } else {
+        g_radiosityDeferState = RadiosityDeferState{};
+    }
+}
+
+void OnEnlightenRemoveDbWaitMid(SafetyHookContext& ctx) noexcept {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeEnlightenCalls);
+    const uintptr_t runtimeAddr = ctx.rdi;
+    if (g_waitForJobVerified.load(std::memory_order_acquire) &&
+        ru::seh::IsPlausibleUserPtr(runtimeAddr)) {
+        // m_mutex (+0xD70) is already locked by 0x14069100D, so EnlightenRuntime::update
+        // cannot launch any new job until removeDatabase completes; joining here guarantees
+        // no deferred radiosity worker can read freed EnlightenDatabase buffers.
+        auto waitForJob = reinterpret_cast<FnJobManagerWaitForJob>(kAddrJobManagerWaitForJob);
+        waitForJob(reinterpret_cast<uint8_t*>(runtimeAddr) + kOffEnlightenJobHandle);
+    }
+}
+
+void __fastcall Hooked_EnlightenRuntimeDtor(void* runtimePtr) {
+    ru::hooks::ScopedActiveCall<uint32_t> activeGuard(g_activeEnlightenCalls);
+    const uintptr_t runtimeAddr = reinterpret_cast<uintptr_t>(runtimePtr);
+    if (g_waitForJobVerified.load(std::memory_order_acquire) &&
+        ru::seh::IsPlausibleUserPtr(runtimeAddr)) {
+        // Ensure any deferred in-flight radiosity job finishes before ~EnlightenRuntime frees
+        // its input/sky workspace buffers at +0x180 and +0x3F8..+0x470.
+        auto waitForJob = reinterpret_cast<FnJobManagerWaitForJob>(kAddrJobManagerWaitForJob);
+        waitForJob(reinterpret_cast<uint8_t*>(runtimePtr) + kOffEnlightenJobHandle);
+    }
+    if (*g_enlightenDtorHook) {
+        g_enlightenDtorHook->call<void>(runtimePtr);
+    }
+}
+
+} // namespace
+
+void InstallEnlightenHooks() {
+    if (!mem::IsMainExecutableRivalsX64()) {
+        return;
+    }
+
+    if (!ReserveAtlasBuffer(g_zeroAtlasBuf, kMaxZeroAtlasBytes, 0x00u) ||
+        !ReserveAtlasBuffer(g_ffAtlasBuf, kMaxFfAtlasBytes, 0xFFu)) {
+        ReleaseAtlasBuffer(g_ffAtlasBuf);
+        ReleaseAtlasBuffer(g_zeroAtlasBuf);
+        log::Warn("EnlightenFix: VirtualAlloc MEM_RESERVE failed; hooks not installed.");
+        return;
+    }
+
+    static constexpr uint8_t kExpectedEnvBytes[14] = {
+        0xC7, 0x45, 0xEF, 0x0B, 0x00, 0x00, 0x00,
+        0x48, 0x8B, 0x0D, 0xF7, 0x1F, 0x6B, 0x01,
+    };
+    static constexpr uint8_t kExpectedChromaBytes[14] = {
+        0xC7, 0x45, 0xEF, 0x17, 0x00, 0x00, 0x00,
+        0x48, 0x8B, 0x0D, 0xB2, 0x1F, 0x6B, 0x01,
+    };
+    static constexpr uint8_t kExpectedLumaBytes[14] = {
+        0xC7, 0x45, 0xEF, 0x0D, 0x00, 0x00, 0x00,
+        0x48, 0x8B, 0x0D, 0x6A, 0x1F, 0x6B, 0x01,
+    };
+
+    ru::hooks::HookTransaction tx;
+    tx.SetDrainCounter(&g_activeEnlightenCalls, 200);
+
+    const bool okPdata = ru::hooks::VerifyFunctionPdata(
+        kAddrEnlightenDbCtorStart,
+        kAddrEnlightenDbCtorEnd,
+        "EnlightenDatabase::ctor",
+        true);
+
+    const bool okEnv = okPdata && tx.AddMidVerified(
+        g_createEnvTexHook,
+        kAddrCreateEnvTexHook,
+        kExpectedEnvBytes,
+        sizeof(kExpectedEnvBytes),
+        &OnEnlightenCreateEnvTex,
+        "EnlightenFix::EnvTex");
+
+    const bool okChroma = okEnv && tx.AddMidVerified(
+        g_createChromaTexHook,
+        kAddrCreateChromaTexHook,
+        kExpectedChromaBytes,
+        sizeof(kExpectedChromaBytes),
+        &OnEnlightenCreateChromaTex,
+        "EnlightenFix::ChromaTex");
+
+    const bool okLuma = okChroma && tx.AddMidVerified(
+        g_createLumaTexHook,
+        kAddrCreateLumaTexHook,
+        kExpectedLumaBytes,
+        sizeof(kExpectedLumaBytes),
+        &OnEnlightenCreateLumaTex,
+        "EnlightenFix::LumaTex");
+
+    if (okLuma) {
+        tx.Commit();
+        log::Info("EnlightenFix: hooks armed in EnlightenDatabase::ctor (Env=0x%llX, Chroma=0x%llX, Luma=0x%llX).",
+                  static_cast<unsigned long long>(kAddrCreateEnvTexHook),
+                  static_cast<unsigned long long>(kAddrCreateChromaTexHook),
+                  static_cast<unsigned long long>(kAddrCreateLumaTexHook));
+    } else {
+        tx.Rollback();
+        if (g_initializedTexCount.load(std::memory_order_acquire) == 0u) {
+            ReleaseAtlasBuffer(g_ffAtlasBuf);
+            ReleaseAtlasBuffer(g_zeroAtlasBuf);
+        }
+        log::Warn("EnlightenFix: verification or mid-hook install failed; rolled back.");
+    }
+
+    // Replace blocking EnlightenPointLightVisibility MAP_READ drain with 4-slot async staging ring (STUT-04).
+    static constexpr uint8_t kSigVisCopyMid[12] = {
+        0x4C, 0x8B, 0xC0, // mov r8, rax
+        0x48, 0x8B, 0xD3, // mov rdx, rbx
+        0x49, 0x8B, 0xCF, // mov rcx, r15
+        0xFF, 0x57, 0x60, // call [rdi + 0x60]
+    };
+    static constexpr uint8_t kSigVisGetOrUpdate[16] = {
+        0x40, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x4C, 0x8B,
+        0x41, 0x40, 0x44, 0x0F, 0xB7, 0xCA, 0x48, 0x8B,
+    };
+    static constexpr uint8_t kSigVisDtor[16] = {
+        0x48, 0x89, 0x4C, 0x24, 0x08, 0x57, 0x48, 0x83,
+        0xEC, 0x30, 0x48, 0xC7, 0x44, 0x24, 0x20, 0xFE,
+    };
+
+    if (ru::hooks::VerifyFunctionPdataContaining(
+            kAddrVisCopyMidSite,
+            kAddrVisCopyFuncBegin,
+            kAddrVisCopyFuncEnd,
+            "EnlightenFix::VisCopy",
+            true)) {
+        ru::hooks::HookTransaction visTx;
+        visTx.SetDrainCounter(&g_activeEnlightenCalls, 200);
+        const bool visOk =
+            visTx.AddMidVerified(
+                g_visCopyMidHook,
+                kAddrVisCopyMidSite,
+                kSigVisCopyMid,
+                sizeof(kSigVisCopyMid),
+                &OnVisCopyMid,
+                "EnlightenFix::VisCopy") &&
+            visTx.AddInlineVerified(
+                g_visGetOrUpdateHook,
+                kAddrVisGetOrUpdateBegin,
+                kAddrVisGetOrUpdateEnd,
+                kSigVisGetOrUpdate,
+                sizeof(kSigVisGetOrUpdate),
+                reinterpret_cast<void*>(&Hooked_GetOrUpdateGpuVisibility),
+                "EnlightenFix::GetOrUpdateGpuVisibility",
+                true) &&
+            visTx.AddInlineVerified(
+                g_visDtorHook,
+                kAddrVisDtorBegin,
+                kAddrVisDtorEnd,
+                kSigVisDtor,
+                sizeof(kSigVisDtor),
+                reinterpret_cast<void*>(&Hooked_VisManagerDtor),
+                "EnlightenFix::VisManagerDtor",
+                true);
+
+        if (visOk) {
+            visTx.Commit();
+            log::Info("EnlightenFix: 4-slot async spotlight visibility staging ring armed (copy=0x%llX, read=0x%llX).",
+                      static_cast<unsigned long long>(kAddrVisCopyMidSite),
+                      static_cast<unsigned long long>(kAddrVisGetOrUpdateBegin));
+        } else {
+            visTx.Rollback();
+            log::Warn("EnlightenFix: spotlight visibility ring verification failed; rolled back.");
+        }
+    }
+
+    // Defer blocking EnlightenRuntime::update radiosity waitForJob by up to 3 frames during gameplay (STUT-05).
+    static constexpr uint8_t kSigRadiosityWaitSite[8] = {
+        0x49, 0x8B, 0xCE,                   // mov rcx, r14
+        0xE8, 0xB1, 0x60, 0xAA, 0xFF,       // call JobManager::waitForJob
+    };
+    static constexpr uint8_t kSigRadiosityUnlockExit[13] = {
+        0x48, 0x85, 0xDB,                   // test rbx, rbx
+        0x74, 0x08,                         // je 0x14068eeda
+        0x48, 0x8B, 0xCB,                   // mov rcx, rbx
+        0xE8, 0xB6, 0x59, 0xAD, 0xFF,       // call Mutex::unlock
+    };
+    static constexpr uint8_t kSigEnlightenDtor[16] = {
+        0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x56, 0x57,
+        0x48, 0x83, 0xEC, 0x30, 0x48, 0xC7, 0x44, 0x24,
+    };
+    static constexpr uint8_t kSigWaitForJob[16] = {
+        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
+        0xD9, 0xE8, 0x22, 0xE3, 0x5D, 0x00, 0x84, 0xC0,
+    };
+    static constexpr uint8_t kSigRemoveDbWaitMid[9] = {
+        0x48, 0x8B, 0x87, 0x08, 0x01, 0x00, 0x00, // mov rax, [rdi + 0x108]
+        0x33, 0xED,                               // xor ebp, ebp
+    };
+
+    const bool waitTargetOk =
+        ru::hooks::VerifyFunctionPdataContaining(
+            kAddrRadiosityWaitSite, kAddrEnlightenUpdateBegin, kAddrEnlightenUpdateEnd, "EnlightenRuntime::update", true) &&
+        ru::hooks::VerifyFunctionPdataContaining(
+            kAddrEnlightenRemoveDbWaitMid, kAddrEnlightenRemoveDbChunkBeg, kAddrEnlightenRemoveDbChunkEnd, "EnlightenRuntime::removeDatabase", true) &&
+        ru::hooks::VerifyFunctionPdata(
+            kAddrJobManagerWaitForJob, kAddrJobManagerWaitForJobEnd, "JobManager::waitForJob", true) &&
+        mem::IsMemoryReadable(kAddrRadiosityUnlockExit, sizeof(kSigRadiosityUnlockExit)) &&
+        std::memcmp(reinterpret_cast<const void*>(kAddrRadiosityUnlockExit), kSigRadiosityUnlockExit, sizeof(kSigRadiosityUnlockExit)) == 0 &&
+        mem::IsMemoryReadable(kAddrJobManagerWaitForJob, sizeof(kSigWaitForJob)) &&
+        std::memcmp(reinterpret_cast<const void*>(kAddrJobManagerWaitForJob), kSigWaitForJob, sizeof(kSigWaitForJob)) == 0;
+
+    if (waitTargetOk) {
+        g_radiosityDeferState = RadiosityDeferState{};
+        g_waitForJobVerified.store(true, std::memory_order_release);
+        ru::hooks::HookTransaction radTx;
+        radTx.SetDrainCounter(&g_activeEnlightenCalls, 200);
+        const bool radOk =
+            radTx.AddInlineVerified(
+                g_enlightenDtorHook,
+                kAddrEnlightenDtorBegin,
+                kAddrEnlightenDtorEnd,
+                kSigEnlightenDtor,
+                sizeof(kSigEnlightenDtor),
+                reinterpret_cast<void*>(&Hooked_EnlightenRuntimeDtor),
+                "EnlightenFix::RuntimeDtorWait",
+                true) &&
+            radTx.AddMidVerified(
+                g_enlightenRemoveDbMidHook,
+                kAddrEnlightenRemoveDbWaitMid,
+                kSigRemoveDbWaitMid,
+                sizeof(kSigRemoveDbWaitMid),
+                &OnEnlightenRemoveDbWaitMid,
+                "EnlightenFix::RemoveDatabaseWait") &&
+            radTx.AddMidVerified(
+                g_radiosityWaitMidHook,
+                kAddrRadiosityWaitSite,
+                kSigRadiosityWaitSite,
+                sizeof(kSigRadiosityWaitSite),
+                &OnRadiosityWaitMid,
+                "EnlightenFix::RadiosityWaitDefer");
+
+        if (radOk) {
+            radTx.Commit();
+            log::Info("EnlightenFix: non-blocking EnlightenRuntime::update radiosity defer armed (maxDefers=%u, waitSite=0x%llX).",
+                      kMaxDefersPerRadiosityJob,
+                      static_cast<unsigned long long>(kAddrRadiosityWaitSite));
+        } else {
+            radTx.Rollback();
+            g_waitForJobVerified.store(false, std::memory_order_release);
+            log::Warn("EnlightenFix: non-blocking EnlightenRuntime::update verification failed; rolled back.");
+        }
+    }
+}
+
+void ShutdownEnlightenHooks() {
+    if (*g_radiosityWaitMidHook) {
+        g_radiosityWaitMidHook->disable();
+    }
+    if (*g_enlightenRemoveDbMidHook) {
+        g_enlightenRemoveDbMidHook->disable();
+    }
+    if (*g_enlightenDtorHook) {
+        g_enlightenDtorHook->disable();
+    }
+    if (*g_visDtorHook) {
+        g_visDtorHook->disable();
+    }
+    if (*g_visGetOrUpdateHook) {
+        g_visGetOrUpdateHook->disable();
+    }
+    if (*g_visCopyMidHook) {
+        g_visCopyMidHook->disable();
+    }
+    if (*g_createLumaTexHook) {
+        g_createLumaTexHook->disable();
+    }
+    if (*g_createChromaTexHook) {
+        g_createChromaTexHook->disable();
+    }
+    if (*g_createEnvTexHook) {
+        g_createEnvTexHook->disable();
+    }
+    if (ru::hooks::DrainActiveCalls(g_activeEnlightenCalls, 200)) {
+        g_radiosityWaitMidHook->reset();
+        g_enlightenRemoveDbMidHook->reset();
+        g_enlightenDtorHook->reset();
+        g_visDtorHook->reset();
+        g_visGetOrUpdateHook->reset();
+        g_visCopyMidHook->reset();
+        g_createLumaTexHook->reset();
+        g_createChromaTexHook->reset();
+        g_createEnvTexHook->reset();
+        g_waitForJobVerified.store(false, std::memory_order_release);
+        g_radiosityDeferState = RadiosityDeferState{};
+        ReleaseAllVisRingsForManager(0, true);
+        // Retain atlas buffers once any hook has supplied a pointer to CreateTexture2D
+        // (CreateTexture2D runs immediately after the mid-hook returns, outside g_activeEnlightenCalls).
+        if (g_initializedTexCount.load(std::memory_order_acquire) == 0u) {
+            ReleaseAtlasBuffer(g_ffAtlasBuf);
+            ReleaseAtlasBuffer(g_zeroAtlasBuf);
+        }
+    } else {
+        log::Warn("EnlightenFix: shutdown drain timed out; retaining disabled mid-hook stubs and atlas buffers.");
+    }
+}
+
+} // namespace ru::frostbite

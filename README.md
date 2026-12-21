@@ -1,5 +1,5 @@
-# Need for Speed Heat — Vector Motion Blur v0.11
+# NFS Rivals Enhanced / Unleashed Hybrid
 
-Modern centered velocity-based motion blur. Experimental DX11 replacement of both native motion blur variants, with a native-style renderer for comparison. Live intensity, length (25–400%), samples (4–64) and anti-ghosting controls. Enable/variant changes require restart. Payback port remains pending.
+Migrated from [takagiginjo/AC-Probe-repo — rivals-unleashed-hybrid](https://github.com/takagiginjo/AC-Probe-repo/tree/rivals-unleashed-hybrid) at [`374a0b4`](https://github.com/takagiginjo/AC-Probe-repo/commit/374a0b4e36105529ca1d3acbd0090996071ccbf1). The original source history and previous Actions artifacts remain available in the original repository.
 
-Install the matching add-on from [Actions](https://github.com/takagiginjo/NFS-Heat-Payback-MotionBlur/actions) beside the game with ReShade 6.8 full add-on support. Remove earlier versions. See the [Vector Motion Blur reference library](https://github.com/takagiginjo/Shader-References) for lineage. Extreme blur lengths may expose artifacts; v0.11 requires gameplay validation.
+The full editable Unleashed project is under `unleashed/`, together with the custom ReShade addon under `rivals-enhanced/`. The large generated third-party Zydis.c file is restored from the checksum-verified archived source by CI. The Windows workflow builds both `RivalsUnleashed.asi` and `dinput8.dll` alongside the addon. Use either the standalone dinput8 proxy OR the ASI with a compatible loader, not both. See [HYBRID.md](HYBRID.md) for installation and features.
