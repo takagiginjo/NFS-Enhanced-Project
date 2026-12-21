@@ -216,6 +216,10 @@ renodx::utils::settings::Settings settings = {
         .default_value = 0.05f, .label = "Bloom Texture Threshold", .section = "Bloom", .min = 0.0f, .max = 1.0f, .format = "%.2f",
     },
     new renodx::utils::settings::Setting{
+        .key = "PeripheralDefocus", .binding = &shader_injection.fxaa_padding,
+        .default_value = 0.f, .label = "Peripheral Defocus (%)", .section = "Enhanced", .min = 0.f, .max = 100.f, .format = "%.0f",
+    },
+    new renodx::utils::settings::Setting{
         .key = "ca_pixels", .binding = &shader_injection.ca_pixels,
         .default_value = 0.0f, .label = "Chromatic Aberration Pixels", .section = "Chromatic Aberration", .min = 0.0f, .max = 8.0f, .format = "%.2f",
     },

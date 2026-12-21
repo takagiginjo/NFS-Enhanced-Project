@@ -45,6 +45,13 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
   else if(SI.aa_mode>=1.5)c.rgb=Morphological(uv,px,c.rgb);
   float2 radial=(uv-0.5)*2.0;
   float len=length(radial);
+  if(SI.fxaa_padding>0){
+    float k=smoothstep(.30,.68,length(uv-.5));
+    if(k>0){
+    float2 d=min(1.8*k*saturate(SI.fxaa_padding*.01)*px,max(0.0,min(uv,1-uv)-.5*px));
+    float2 e=float2(d.x,-d.y);
+    float3 soft=.25*(sceneTexture.SampleLevel(sceneSampler,uv+d,0).rgb+sceneTexture.SampleLevel(sceneSampler,uv-d,0).rgb+sceneTexture.SampleLevel(sceneSampler,uv+e,0).rgb+sceneTexture.SampleLevel(sceneSampler,uv-e,0).rgb);
+    c.rgb=lerp(c.rgb,soft,.65*k);}}
   if(SI.ca_pixels>0.001){
     float2 delta=radial/max(len,0.0001)*pow(saturate(len),SI.ca_power)*smoothstep(0.45,0.95,len)*min(SI.ca_pixels,2.0)*px;
     c.r+=sceneTexture.SampleLevel(sceneSampler,saturate(uv+delta),0).r-original.r;
