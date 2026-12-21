@@ -57,7 +57,7 @@ std::atomic<unsigned> dlaaEvaluated{0},dlaaReplaced{0},dlaaSkipped{0};
 bool dlaaWasEnabled=false;ULONGLONG dlaaLastPass=0;
 std::wstring ngxDataDir;
 std::atomic<bool> rockportEnabled{false},rockportFault{false};
-std::atomic<int> rockport{100},contrast{112},saturation{88},vibrancy{92},temperature{-10},shadowTint{18},highlightWarmth{8},crush{10},vignette{12};
+std::atomic<int> lensPct{0},rockport{100},contrast{112},saturation{88},vibrancy{92},temperature{-10},shadowTint{18},highlightWarmth{8},crush{10},vignette{12};
 std::atomic<unsigned> rockportApplied{0},rockportSkipped{0};
 std::unordered_set<uint64_t> blurTargets,compositeTargets;
 std::atomic<bool> blurEnabled{false},blurFault{false};
@@ -316,7 +316,7 @@ template<class Issue> bool Override(command_list* cmd,bool cs,Issue issue,uint32
   if(grade){
    if(!issued)original();
    try{
-    PaybackRockport::Params params{rockport.load()/100.f,contrast.load()/100.f,saturation.load()/100.f,vibrancy.load()/100.f,temperature.load()/100.f,shadowTint.load()/100.f,highlightWarmth.load()/100.f,crush.load()/100.f,vignette.load()/100.f,{0,0,0}};
+    PaybackRockport::Params params{rockport.load()/100.f,contrast.load()/100.f,saturation.load()/100.f,vibrancy.load()/100.f,temperature.load()/100.f,shadowTint.load()/100.f,highlightWarmth.load()/100.f,crush.load()/100.f,vignette.load()/100.f,{lensPct.load()/100.f,0,0}};
     if(rockportState.apply(c,params)){if(++rockportApplied==1)log("[PaybackRockport] Native SDR grade applied before final UI composite.");}
     else if(++rockportSkipped==1)log("[PaybackRockport] Skipped: unsupported scene target or resource creation.");
    }catch(...){rockportFault=true;log("[PaybackRockport] Suspended after exception.");}
@@ -394,7 +394,7 @@ bool DrawIndexed(command_list* c,uint32_t v,uint32_t n,uint32_t first,int32_t ba
 bool Dispatch(command_list* c,uint32_t x,uint32_t y,uint32_t z){
  if(inside||x<4||y<4||z!=1)return false;
  capture(c,true,x,y,z);
- if(rockportEnabled&&!rockportFault&&rockport.load()>0&&c->get_device()->get_api()==device_api::d3d11){
+ if(rockportEnabled&&!rockportFault&&(rockport.load()>0||lensPct.load()>0)&&c->get_device()->get_api()==device_api::d3d11){
   auto* ctx=reinterpret_cast<ID3D11DeviceContext*>(c->get_native());
   if(ctx&&ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE){
    ComPtr<ID3D11ComputeShader> sh;ctx->CSGetShader(&sh,nullptr,nullptr);bool match=false;
@@ -402,7 +402,7 @@ bool Dispatch(command_list* c,uint32_t x,uint32_t y,uint32_t z){
    if(match){
     Guard guard;bool issued=false;
     try{
-     PaybackRockport::Params p{rockport.load()/100.f,contrast.load()/100.f,saturation.load()/100.f,vibrancy.load()/100.f,temperature.load()/100.f,shadowTint.load()/100.f,highlightWarmth.load()/100.f,crush.load()/100.f,vignette.load()/100.f,{0,0,0}};
+     PaybackRockport::Params p{rockport.load()/100.f,contrast.load()/100.f,saturation.load()/100.f,vibrancy.load()/100.f,temperature.load()/100.f,shadowTint.load()/100.f,highlightWarmth.load()/100.f,crush.load()/100.f,vignette.load()/100.f,{lensPct.load()/100.f,0,0}};
      if(rockportState.composite(ctx,p,x,y,[&]{ctx->Dispatch(x,y,z);issued=true;})){if(++rockportApplied==1)log("[PaybackRockport] Final compositor scene grade applied.");return true;}
      if(++rockportSkipped==1)log("[PaybackRockport] Final composite bindings unsupported.");
     }catch(...){rockportFault=true;log("[PaybackRockport] Final composite grade suspended after error.");}
@@ -471,7 +471,7 @@ void Overlay(effect_runtime*){
  rs("Shadow tint","ShadowTint",shadowTint,0,100);
  rs("Highlight warmth","HighlightWarmth",highlightWarmth,0,100);
  rs("Black crush","BlackCrush",crush,0,100);
- rs("Vignette","Vignette",vignette,0,100);
+ rs("Peripheral Defocus","PeripheralDefocus",lensPct,0,100);rs("Vignette","Vignette",vignette,0,100);
  if(ImGui::Button("Apply Rockport recommended preset")){
   auto set=[&](const char* key,std::atomic<int>& v,int p){v=p;reshade::set_config_value(nullptr,section,key,p);};
   rockportEnabled=true;enabled=true;reshade::set_config_value(nullptr,section,"RockportEnabled",true);reshade::set_config_value(nullptr,section,"Enabled",true);
@@ -560,7 +560,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_mo
  bool rv=false;reshade::get_config_value(nullptr,section,"RockportEnabled",rv);rockportEnabled=rv;
  auto read=[&](const char* key,std::atomic<int>& v,int def,int lo,int hi){int n=def;reshade::get_config_value(nullptr,section,key,n);v=std::clamp(n,lo,hi);};
  read("RockportIntensity",rockport,100,0,200);read("Contrast",contrast,112,50,150);read("Saturation",saturation,88,0,200);read("Vibrancy",vibrancy,92,0,200);
- read("Temperature",temperature,-10,-100,100);read("ShadowTint",shadowTint,18,0,100);read("HighlightWarmth",highlightWarmth,8,0,100);read("BlackCrush",crush,10,0,100);read("Vignette",vignette,12,0,100);
+ read("Temperature",temperature,-10,-100,100);read("ShadowTint",shadowTint,18,0,100);read("HighlightWarmth",highlightWarmth,8,0,100);read("BlackCrush",crush,10,0,100);read("PeripheralDefocus",lensPct,0,0,100);read("Vignette",vignette,12,0,100);
  reshade::register_event<Event::destroy_device>(DestroyDevice);
  reshade::register_event<Event::map_buffer_region>(PaybackCameraSource::onMap);
  reshade::register_event<Event::unmap_buffer_region>(PaybackCameraSource::onUnmap);

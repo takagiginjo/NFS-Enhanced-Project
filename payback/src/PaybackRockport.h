@@ -40,6 +40,17 @@ float4 vert(uint id:SV_VertexID):SV_Position{
 }
 float4 pixel(float4 pos:SV_Position):SV_Target{
  float4 src=scene.Load(int3(int2(pos.xy),0));
+ if(padding.x>0){
+ uint lw,lh;scene.GetDimensions(lw,lh);
+ float k=smoothstep(.30,.68,length(pos.xy/float2(lw,lh)-.5));
+ if(k>0){int2 q=int2(pos.xy);int2 lim=int2(lw,lh)-1;
+ float3 total=0;
+ [unroll]for(int j=0;j<4;j++){
+ int2 off=int2((j&1)?1:-1,(j&2)?1:-1);
+ float3 a=scene.Load(int3(clamp(q+off,int2(0,0),lim),0)).rgb;
+ float3 b=scene.Load(int3(clamp(q+2*off,int2(0,0),lim),0)).rgb;
+ total+=lerp(a,b,saturate(1.8*k*padding.x-1));}
+ src.rgb=lerp(src.rgb,total*.25,.65*k*saturate(1.8*k*padding.x));}}
  if(intensity<=0)return src;
  const float3 luma=float3(.212671,.715160,.072169);
  float3 c=src.rgb;
@@ -86,7 +97,7 @@ float4 pixel(float4 pos:SV_Position):SV_Target{
  ComPtr<ID3D11ShaderResourceView> gradedSRV;
  UINT gradedW=0,gradedH=0;
  template<class Issue> bool composite(ID3D11DeviceContext* ctx, const Params& p,UINT x,UINT y,Issue issue){
-  if(p.intensity<=0)return false;
+  if(p.intensity<=0&&p.pad[0]<=0)return false;
   ComPtr<ID3D11DeviceContext1> c;if(FAILED(ctx->QueryInterface(IID_PPV_ARGS(&c))))return false;
   ComPtr<ID3D11ShaderResourceView> in,ui,lut;c->CSGetShaderResources(0,1,&in);c->CSGetShaderResources(1,1,&ui);c->CSGetShaderResources(2,1,&lut);
   if(!in||!ui||!lut)return false;
@@ -120,7 +131,7 @@ float4 pixel(float4 pos:SV_Position):SV_Target{
   c->CSSetShaderResources(0,1,gradedSRV.GetAddressOf());issue();return true;
  }
  bool apply(ID3D11DeviceContext* ctx,const Params& p){
-  if(p.intensity<=0)return false;
+  if(p.intensity<=0&&p.pad[0]<=0)return false;
   ComPtr<ID3D11DeviceContext1> c;if(FAILED(ctx->QueryInterface(IID_PPV_ARGS(&c))))return false;
   ComPtr<ID3D11RenderTargetView> target;c->OMGetRenderTargets(1,&target,nullptr);
   if(!target)return false;
