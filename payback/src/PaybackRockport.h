@@ -44,13 +44,16 @@ float4 pixel(float4 pos:SV_Position):SV_Target{
  uint lw,lh;scene.GetDimensions(lw,lh);
  float k=smoothstep(.30,.68,length(pos.xy/float2(lw,lh)-.5));
  if(k>0){int2 q=int2(pos.xy);int2 lim=int2(lw,lh)-1;
- float3 total=0;
- [unroll]for(int j=0;j<4;j++){
- int2 off=int2((j&1)?1:-1,(j&2)?1:-1);
- float3 a=scene.Load(int3(clamp(q+off,int2(0,0),lim),0)).rgb;
- float3 b=scene.Load(int3(clamp(q+2*off,int2(0,0),lim),0)).rgb;
- total+=lerp(a,b,saturate(1.8*k*padding.x-1));}
- src.rgb=lerp(src.rgb,total*.25,.65*k*saturate(1.8*k*padding.x));}}
+ float3 total=src.rgb*1.5;
+ int count=padding.z>.5?16:8;
+ [loop]for(int j=0;j<count;j++){
+ float angle=(j%8)*.78539816+(j>=8?.39269908:0.);
+ float2 p=float2(q)+float2(cos(angle),sin(angle))*2.8*k*padding.y*(j>=8?1.:.52);
+ int2 a=int2(floor(p));float2 f=frac(p);
+ float3 u=lerp(scene.Load(int3(clamp(a,int2(0,0),lim),0)).rgb,scene.Load(int3(clamp(a+int2(1,0),int2(0,0),lim),0)).rgb,f.x);
+ float3 v=lerp(scene.Load(int3(clamp(a+int2(0,1),int2(0,0),lim),0)).rgb,scene.Load(int3(clamp(a+int2(1,1),int2(0,0),lim),0)).rgb,f.x);
+ total+=lerp(u,v,f.y)*(j>=8?.45:1.);}
+ src.rgb=lerp(src.rgb,total/(count==16?13.1:9.5),.65*k*saturate(padding.x));}}
  if(intensity<=0)return src;
  const float3 luma=float3(.212671,.715160,.072169);
  float3 c=src.rgb;
