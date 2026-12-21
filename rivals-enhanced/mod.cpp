@@ -717,8 +717,8 @@ void overlay(effect_runtime*){
 
         ImGui::Separator();ImGui::TextUnformatted("Lens effects");
         if(ImGui::SliderInt("Chromatic aberration (0.1 px)",&ca,0,50))reshade::set_config_value(nullptr,gradeSection,"CA",ca);
-        if(ImGui::SliderFloat("Radial blur (corner px)",&edgeBlur,0.f,4.f))reshade::set_config_value(nullptr,gradeSection,"EdgeBlur",edgeBlur);
-        if(ImGui::SliderFloat("Radial blur inner radius",&edgeStart,.3f,.9f))reshade::set_config_value(nullptr,gradeSection,"EdgeStart",edgeStart);
+        if(ImGui::SliderFloat("Peripheral defocus (corner px)",&edgeBlur,0.f,4.f))reshade::set_config_value(nullptr,gradeSection,"EdgeBlur",edgeBlur);
+        if(ImGui::SliderFloat("Peripheral defocus inner radius",&edgeStart,.3f,.9f))reshade::set_config_value(nullptr,gradeSection,"EdgeStart",edgeStart);
         if(ImGui::SliderInt("Vignette",&vig,0,100,"%d%%"))reshade::set_config_value(nullptr,gradeSection,"vig",vig);
         if(ImGui::SliderInt("Vignette radius",&radV,0,130,"%d%%"))reshade::set_config_value(nullptr,gradeSection,"radV",radV);
         if(ImGui::SliderFloat("Native grain gain",&nativeGrain,0.f,2.f))reshade::set_config_value(nullptr,gradeSection,"NativeGrain",nativeGrain);
@@ -751,7 +751,7 @@ void overlay(effect_runtime*){
             ImGui::RadioButton("AO only",&previewInput,1);
             ImGui::RadioButton("DLAA motion / mask input",&previewInput,2);
             ImGui::Text("Legacy grade: %s | HDR %u | FXAA %u | fallback %u",toneStatus,toneApplied,fxaaApplied,toneFallback);
-            ImGui::TextUnformatted("Native grade: AgX/GT7. Haze, extra AO and radial blur: Vector or Off; keep game motion blur enabled.");
+            ImGui::TextUnformatted("Native grade: AgX/GT7. Haze, extra AO and peripheral defocus: Vector or Off; keep game motion blur enabled.");
             ImGui::TreePop();
         }
     }

@@ -79,15 +79,14 @@ float3 atmosphere(float3 rgb,float2 uv,float2 dim){
  return lerp(rgb,float3(.38,.39,.4)+fogParams.z*float3(.10,.025,-.095),f);
 }
 float4 applyProfile(float3 rgb,float2 uv,float2 dim){
- // Optional achromatic lens softness: center untouched, two symmetrical peripheral taps.
+ // Optional achromatic lens softness: center untouched, four diagonal taps.
  [branch] if(temporal.y>0.0){
    float2 centered=2.0*uv-1.0;
    float edge=smoothstep(temporal.z,1.0,length(centered)*0.70710678);
    if(edge>0.001){
-      float2 direction=normalize(centered*dim+float2(1e-5,0));
-      float2 delta=direction*(temporal.y*edge)/dim;
+      float2 d=.70710678*temporal.y*edge/dim;
       float3 base=sceneColor.SampleLevel(sceneSampler,uv,0).rgb;
-      float3 sides=(sceneColor.SampleLevel(sceneSampler,saturate(uv-delta),0).rgb+sceneColor.SampleLevel(sceneSampler,saturate(uv+delta),0).rgb)*.5;
+      float3 sides=.25*(sceneColor.SampleLevel(sceneSampler,saturate(uv+(d)),0).rgb+sceneColor.SampleLevel(sceneSampler,saturate(uv+(-d)),0).rgb+sceneColor.SampleLevel(sceneSampler,saturate(uv+(float2(d.x,-d.y))),0).rgb+sceneColor.SampleLevel(sceneSampler,saturate(uv+(float2(-d.x,d.y))),0).rgb);
       rgb=max(0.0,rgb+(.5*edge)*(sides-base));
    }
  }
