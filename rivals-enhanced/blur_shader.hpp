@@ -78,16 +78,17 @@ float3 atmosphere(float3 rgb,float2 uv,float2 dim){
  float f=fogParams.x*(1-exp2(-max(0,z-fogParams.y)/max(1.0,fogParams.w)));
  return lerp(rgb,float3(.38,.39,.4)+fogParams.z*float3(.10,.025,-.095),f);
 }
-float4 applyProfile(float3 rgb,float2 uv,float2 dim){
+float4 applyProfile(float3 rgb,float2 uv,float2 dim,float travel,float visibility){
  // Optional achromatic lens softness: center untouched, four diagonal taps.
  [branch] if(temporal.y>0.0){
    float2 centered=2.0*uv-1.0;
    float edge=smoothstep(temporal.z,1.0,length(centered)*0.70710678);
-   if(edge>0.001){
+   float blend=.65*edge*(1-smoothstep(.2,3.0,travel));
+   [branch] if(blend>0.001){
       float2 d=.70710678*temporal.y*edge/dim;
-      float3 base=sceneColor.SampleLevel(sceneSampler,uv,0).rgb;
+      d=min(d,max(0.0,min(uv,1.0-uv)-.5/dim));
       float3 sides=.25*(sceneColor.SampleLevel(sceneSampler,saturate(uv+(d)),0).rgb+sceneColor.SampleLevel(sceneSampler,saturate(uv+(-d)),0).rgb+sceneColor.SampleLevel(sceneSampler,saturate(uv+(float2(d.x,-d.y))),0).rgb+sceneColor.SampleLevel(sceneSampler,saturate(uv+(float2(-d.x,d.y))),0).rgb);
-      rgb=max(0.0,rgb+(.5*edge)*(sides-base));
+      rgb=lerp(rgb,sides*visibility,blend);
    }
  }
 
@@ -141,10 +142,10 @@ float4 mainPS(float4 pos : SV_Position) : SV_Target {
     center.rgb=atmosphere(center.rgb,uv,dim);
     float centerProtection = vehicleGate * lerp(1.0, saturate(center.a), saturate(nativeMask));
     if(mode < 1.5 || strength <= 0.0 || centerProtection < 0.001)
-        return applyProfile(center.rgb*visibility,uv,dim);
+        return applyProfile(center.rgb*visibility,uv,dim,0.0,visibility);
     float2 motionUV = nativeUV * strength * lengthScale;
     float pixels = length(motionUV*dim);
-    if(pixels < 0.20) return applyProfile(center.rgb*visibility,uv,dim);
+    if(pixels < 0.20) return applyProfile(center.rgb*visibility,uv,dim,0.0,visibility);
     motionUV *= min(1.0, maxPixels / max(pixels, 1e-5));
     int n = sampleCount > 12 ? 16 : 8;
     float centerDepth = 0;
@@ -194,6 +195,6 @@ float4 mainPS(float4 pos : SV_Position) : SV_Target {
     // Retain a stable center as a low-weight fallback when there are few valid taps.
     float centerWeight = lerp(0.65,0.12,smoothstep(1.0,8.0,pixels));
     float3 result = (sum+center.rgb*visibility*centerWeight)/max(weightSum+centerWeight,1e-5);
-    return applyProfile(lerp(center.rgb*visibility,result,centerProtection),uv,dim);
+    return applyProfile(lerp(center.rgb*visibility,result,centerProtection),uv,dim,pixels,visibility);
 }
 )HLSL";
