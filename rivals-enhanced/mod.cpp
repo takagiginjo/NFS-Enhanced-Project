@@ -85,7 +85,8 @@ bool nativeMV=true, jitterEnabled=true;
 unsigned jitterTrace=24;
 int ngxMode=1;
 bool zeroMotion027=false, adjustMV027=true;
-float jitterStrength=1.f;
+float jitterStrength=.50f;
+float vehicleHistoryStrength=1.f;
 bool bridgeRequested=false;
 unsigned long long nativeEvaluations=0;
 float lastJitterX=0,lastJitterY=0;
@@ -115,7 +116,7 @@ struct AaLab {
  UINT w=0,y=0;
  void clear(){if(h)NVSDK_NGX_D3D11_ReleaseFeature(h);if(p)NVSDK_NGX_D3D11_DestroyParameters(p);*this=AaLab{};resetAA=true;}
  bool fail(const char* stage,unsigned rc=0){sprintf_s(aaMsg,"%s failed %08X",stage,rc);reshade::log::message(reshade::log::level::warning,aaMsg);tryAA=false;return false;}
- bool run(ID3D11DeviceContext* ctx,ID3D11Resource* rgb,ID3D11Resource* z,ID3D11ShaderResourceView* depthView,ID3D11ShaderResourceView* vel,UINT W,UINT H,const HybridDlaaFrame* frame){
+ bool run(ID3D11DeviceContext* ctx,ID3D11Resource* rgb,ID3D11Resource* z,ID3D11ShaderResourceView* depthView,ID3D11ShaderResourceView* vel,ID3D11ShaderResourceView* sceneView,UINT W,UINT H,const HybridDlaaFrame* frame){
  if(!ngxDevice||ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
  ComPtr<ID3D11Device> base;ctx->GetDevice(&base);if(base.Get()!=ngxDevice)return fail("device mismatch");
  ComPtr<ID3D11Buffer> b;ctx->PSGetConstantBuffers(0,1,&b);if(!b)return fail("b0");
@@ -134,7 +135,7 @@ struct AaLab {
  ComPtr<ID3DBlob> blob;if(FAILED(D3DCompile(src,strlen(src),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&blob,nullptr))||FAILED(d->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&cs)))return fail("decode");
  blob.Reset();
  if(FAILED(D3DCompile(kDlaaMotion,strlen(kDlaaMotion),nullptr,nullptr,nullptr,"motionCS","cs_5_0",0,0,&blob,nullptr))||FAILED(d->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&fpCS)))return fail("FP32 motion shader");
- D3D11_BUFFER_DESC cbd{};cbd.ByteWidth=80;cbd.Usage=D3D11_USAGE_DEFAULT;cbd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+ D3D11_BUFFER_DESC cbd{};cbd.ByteWidth=96;cbd.Usage=D3D11_USAGE_DEFAULT;cbd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
  if(FAILED(d->CreateBuffer(&cbd,nullptr,&fpCB)))return fail("FP32 motion constants");
  auto rc=NVSDK_NGX_D3D11_GetCapabilityParameters(&p);if(NVSDK_NGX_FAILED(rc)||!p)return fail("params",rc);
  }
@@ -144,11 +145,11 @@ struct AaLab {
  if(!h){NVSDK_NGX_DLSS_Create_Params a{};a.Feature.InWidth=W;a.Feature.InTargetWidth=W;a.Feature.InHeight=H;a.Feature.InTargetHeight=H;a.Feature.InPerfQualityValue=NVSDK_NGX_PerfQuality_Value_DLAA;a.InFeatureCreateFlags=NVSDK_NGX_DLSS_Feature_Flags_IsHDR|NVSDK_NGX_DLSS_Feature_Flags_MVLowRes|(reverse?NVSDK_NGX_DLSS_Feature_Flags_DepthInverted:0);depthReversed=reverse;
  auto rc=NGX_D3D11_CREATE_DLSS_EXT(ctx,&h,p,&a);if(NVSDK_NGX_FAILED(rc)||!h)return fail("create",rc);}
  if(useNative){
-    struct Params {float m[16],jitter[2]; UINT width,height;} params{};
-    static_assert(sizeof(Params)==80);
-    memcpy(params.m,frame->reproj,sizeof(params.m));params.jitter[0]=adjustMV027?frame->jitterX:0.f;params.jitter[1]=adjustMV027?frame->jitterY:0.f;params.width=W;params.height=H;
+    struct Params {float m[16],jitter[2]; UINT width,height; float vehicleStrength,pad[3];} params{};
+    static_assert(sizeof(Params)==96);
+    memcpy(params.m,frame->reproj,sizeof(params.m));params.jitter[0]=adjustMV027?frame->jitterX:0.f;params.jitter[1]=adjustMV027?frame->jitterY:0.f;params.width=W;params.height=H;params.vehicleStrength=vehicleHistoryStrength;
     c->UpdateSubresource(fpCB.Get(),0,nullptr,&params,0,0);
-    c->CSSetShader(fpCS.Get(),nullptr,0);c->CSSetConstantBuffers(0,1,fpCB.GetAddressOf());c->CSSetShaderResources(0,1,&depthView);
+    c->CSSetShader(fpCS.Get(),nullptr,0);c->CSSetConstantBuffers(0,1,fpCB.GetAddressOf());ID3D11ShaderResourceView* inputs[]={depthView,sceneView};c->CSSetShaderResources(0,2,inputs);
     if(!lastNative||frame->cameraCut||frame->frame!=lastFrame+1)resetAA=true;
  }else{
     c->CSSetShader(cs.Get(),nullptr,0);if(numCB)c->CSSetConstantBuffers1(0,1,b.GetAddressOf(),&firstCB,&numCB);else c->CSSetConstantBuffers(0,1,b.GetAddressOf());c->CSSetShaderResources(0,1,&vel);
@@ -162,7 +163,7 @@ struct AaLab {
  auto rc=NGX_D3D11_EVALUATE_DLSS_EXT(ctx,h,p,&e);if(NVSDK_NGX_FAILED(rc))return fail("evaluate",rc);
  if(!aaFrames)reshade::log::message(reshade::log::level::info,"Hybrid: first NGX DLAA evaluation succeeded");
  if(useNative){
-   if(jitterTrace){--jitterTrace;char trace[256];sprintf_s(trace,"[DLAA027] mode=%d zero=%d adjust=%d reset=%d eval=%llu enabled=%d amplitude=%.3f raster=(%.5f,%.5f) NGX=(%.5f,%.5f)",ngxMode,int(zeroMotion027),int(adjustMV027),int(e.InReset),nativeEvaluations,int(jitterEnabled),jitterStrength,frame->jitterX,frame->jitterY,e.InJitterOffsetX,e.InJitterOffsetY);reshade::log::message(reshade::log::level::info,trace);}
+   if(jitterTrace){--jitterTrace;char trace[256];sprintf_s(trace,"[DLAA028] mode=%d zero=%d adjust=%d reset=%d eval=%llu enabled=%d amplitude=%.3f car=%.2f raster=(%.5f,%.5f) NGX=(%.5f,%.5f)",ngxMode,int(zeroMotion027),int(adjustMV027),int(e.InReset),nativeEvaluations,int(jitterEnabled),jitterStrength,vehicleHistoryStrength,frame->jitterX,frame->jitterY,e.InJitterOffsetX,e.InJitterOffsetY);reshade::log::message(reshade::log::level::info,trace);}
    if(!nativeEvaluations){char msg[256];sprintf_s(msg,"[DLAA] native FP32 camera motion, %ux%u, reverseZ=%d raster jitter %.4f %.4f",W,H,int(reverse),frame->jitterX,frame->jitterY);reshade::log::message(reshade::log::level::info,msg);}
    ++nativeEvaluations;lastFrame=frame->frame;lastJitterX=frame->jitterX;lastJitterY=frame->jitterY;
    strcpy_s(aaMsg,"DLAA / native camera reprojection");
@@ -462,7 +463,7 @@ template<class F> bool draw_impl(command_list *cmd,uint32_t count,uint32_t insta
         auto getFrame=proxyFn<FrameFn>("RivalsHybridDlaaFrame");
         bool liveFrame=nativeMV&&getFrame&&getFrame(&frame);
         strcpy_s(motionStatus,liveFrame?"Native camera matrices received":getFrame?"Native camera bridge awaiting eligible view (native AA must be Off)":"Native camera bridge proxy not detected");
-        bool usedAA=tryAA&&ngxDevice&&ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE&&ngxDepth&&(mode==vector_blur||mode==off)&&!previewInput&&aaLab.run(ctx,cr.Get(),dr.Get(),cap.depth.Get(),velocity.Get(),cd.Width,cd.Height,liveFrame?&frame:nullptr);
+        bool usedAA=tryAA&&ngxDevice&&ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE&&ngxDepth&&(mode==vector_blur||mode==off)&&!previewInput&&aaLab.run(ctx,cr.Get(),dr.Get(),cap.depth.Get(),velocity.Get(),color.Get(),cd.Width,cd.Height,liveFrame?&frame:nullptr);
         if(usedAA){ctx->PSSetShaderResources(1,1,aaLab.view.GetAddressOf());ctx->PSSetShaderResources(5,1,color.GetAddressOf());controls.temporal[0]=1.f;}else resetAA=true;
         if(!tryAA)updateBridge(false);
         ctx->UpdateSubresource(r.cb.Get(),0,nullptr,&controls,0,0);
@@ -634,7 +635,7 @@ void updateAtmosphere(){
 }
 void overlay(effect_runtime*){
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.27 EXP");
+    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.28 EXP");
 
     if(ImGui::CollapsingHeader("DLAA",ImGuiTreeNodeFlags_DefaultOpen)){
         if(ImGui::Checkbox("Enable DLAA",&tryAA)){resetAA=true;updateBridge(false);}
@@ -647,6 +648,8 @@ void overlay(effect_runtime*){
             bool changed027=ImGui::Combo("NGX convention",&ngxMode,modes027,5);
             changed027|=ImGui::Checkbox("Pass jitter to camera MV shader",&adjustMV027);
             changed027|=ImGui::Checkbox("Zero motion (parked test only)",&zeroMotion027);
+            changed027|=ImGui::SliderFloat("Chase-car history stabilization (EXP)",&vehicleHistoryStrength,0.f,1.f,"%.2f");
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Reduces camera-only history motion on the native protected-car mask. Set 0 for the 0.27 behavior; reduce for moving cameras.");
             if(changed027){resetAA=true;jitterTrace=24;}
             if(ImGui::Button("Trace 24 jitter frames"))jitterTrace=24;
             ImGui::Text("Native frames: %llu | jitter: %.3f, %.3f px",nativeEvaluations,lastJitterX,lastJitterY);
@@ -798,7 +801,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_mo
     reshade::register_event<Event::draw_indexed>(draw_indexed);
     reshade::register_event<Event::reshade_present>(present);
     reshade::register_overlay("NFS Rivals Enhanced",overlay);
-    log("[Rivals] Enhanced Hybrid 0.27 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
+    log("[Rivals] Enhanced Hybrid 0.28 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
