@@ -115,7 +115,7 @@ std::atomic<bool>                      g_installed{false};
 std::atomic<bool>                      g_shuttingDown{false};
 std::atomic<uint32_t>                  g_activeHookCalls{0};
 
-// A negative request disables the bridge; zero yields unjittered FP motion.
+// Negative disables the bridge; zero yields unjittered FP motion; 2 is passive native SMAA T2x capture.
 std::atomic<float> g_dlaaAmplitude{-1.f};
 std::atomic<bool> g_scenePassRequested{false};
 std::atomic<bool> g_dlaaVerified{false};
@@ -137,8 +137,10 @@ bool BeginHybridFrame(uintptr_t wr,float amount,JitterScope& saved) noexcept {
     if (!g_dlaaVerified.load() || amount<0 || ru::photomode::IsPhotoModeActive()) return false;
     __try {
         const uintptr_t settings=*reinterpret_cast<const uintptr_t*>(wr+kOffWrSettings);
-        if (!ru::seh::IsPlausibleUserPtr(settings) ||
-            *reinterpret_cast<const uint32_t*>(settings+0x244)!=0 ||
+        if (!ru::seh::IsPlausibleUserPtr(settings)) return false;
+        const uint32_t aaMode=*reinterpret_cast<const uint32_t*>(settings+0x244);
+        const bool passive=amount>1.f;
+        if ((passive?aaMode!=5u:aaMode!=0u) ||
             *reinterpret_cast<const uint8_t*>(settings+kOffWrsRenderEnable)==0 ||
             *reinterpret_cast<const uint32_t*>(wr+kOffWrViewCount)!=1u) return false;
         const uintptr_t view=wr+kOffWrViews;
@@ -150,7 +152,10 @@ bool BeginHybridFrame(uintptr_t wr,float amount,JitterScope& saved) noexcept {
         const uintptr_t rv=view+kOffViewCurrRenderView;
         if(w<320||h<180||w>16384||h>16384||*reinterpret_cast<const uint32_t*>(rv+kOffRenderViewProjType)!=0u) return false;
         const float x=*reinterpret_cast<const float*>(rv+0x40), y=*reinterpret_cast<const float*>(rv+0x44);
-        if(!std::isfinite(x)||!std::isfinite(y)||std::fabs(x)>1e-7f||std::fabs(y)>1e-7f) return false;
+        if(!std::isfinite(x)||!std::isfinite(y)) return false;
+        // SMAA owns the projection and its two-phase jitter. Never mutate or restore it here.
+        if(passive) return std::fabs(x*float(w))<=.75f && std::fabs(y*float(h))<=.75f;
+        if(std::fabs(x)>1e-7f||std::fabs(y)>1e-7f) return false;
         if(amount>0 && !*reinterpret_cast<const uint8_t*>(view+kOffViewIsCameraCut)){
             uint32_t phase=(frame%8u)+1u;
             saved.rv=rv; saved.original[0]=x; saved.original[1]=y;
@@ -363,7 +368,7 @@ void OnCalcVelocityMotionBlurScale(SafetyHookContext& ctx) {
 
 extern "C" __declspec(dllexport) void RivalsHybridScenePassRequest(int enabled){g_scenePassRequested.store(enabled!=0);}
 extern "C" __declspec(dllexport) void RivalsHybridDlaaRequest(float amount) {
-    g_dlaaAmplitude.store(std::isfinite(amount)?std::clamp(amount,-1.f,1.f):-1.f);
+    g_dlaaAmplitude.store(std::isfinite(amount)?std::clamp(amount,-1.f,2.f):-1.f);
 }
 extern "C" __declspec(dllexport) int RivalsHybridDlaaFrame(HybridDlaaFrame* out) {
     if(!out) return 0;
