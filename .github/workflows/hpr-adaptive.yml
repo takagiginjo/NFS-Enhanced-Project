@@ -1,7 +1,7 @@
 name: HPR Adaptive VMB experiment
 on:
   push:
-    branches: [experiment/hpr-adaptive-vmb2]
+    branches: [experiment/hpr-edge-lens]
   workflow_dispatch:
 jobs:
   build:
