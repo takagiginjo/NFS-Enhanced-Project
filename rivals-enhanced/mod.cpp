@@ -83,6 +83,8 @@ struct HybridDlaaFrame {
 static_assert(sizeof(HybridDlaaFrame)==92);
 bool nativeMV=true, jitterEnabled=true;
 unsigned jitterTrace=24;
+int ngxMode=1;
+bool zeroMotion027=false, adjustMV027=true;
 float jitterStrength=1.f;
 bool bridgeRequested=false;
 unsigned long long nativeEvaluations=0;
@@ -144,7 +146,7 @@ struct AaLab {
  if(useNative){
     struct Params {float m[16],jitter[2]; UINT width,height;} params{};
     static_assert(sizeof(Params)==80);
-    memcpy(params.m,frame->reproj,sizeof(params.m));params.jitter[0]=frame->jitterX;params.jitter[1]=frame->jitterY;params.width=W;params.height=H;
+    memcpy(params.m,frame->reproj,sizeof(params.m));params.jitter[0]=adjustMV027?frame->jitterX:0.f;params.jitter[1]=adjustMV027?frame->jitterY:0.f;params.width=W;params.height=H;
     c->UpdateSubresource(fpCB.Get(),0,nullptr,&params,0,0);
     c->CSSetShader(fpCS.Get(),nullptr,0);c->CSSetConstantBuffers(0,1,fpCB.GetAddressOf());c->CSSetShaderResources(0,1,&depthView);
     if(!lastNative||frame->cameraCut||frame->frame!=lastFrame+1)resetAA=true;
@@ -153,13 +155,14 @@ struct AaLab {
     if(lastNative)resetAA=true;
  }
  c->CSSetUnorderedAccessViews(0,1,u.GetAddressOf(),nullptr);c->Dispatch((W+7)/8,(H+7)/8,1);c->ClearState();
+ if(useNative && zeroMotion027){const float zeros[4]={};c->ClearUnorderedAccessViewFloat(u.Get(),zeros);}
  NVSDK_NGX_D3D11_DLSS_Eval_Params e{};e.Feature.pInColor=rgb;e.Feature.pInOutput=out.Get();e.pInDepth=z;e.pInMotionVectors=mv.Get();e.InMVScaleX=e.InMVScaleY=useNative?1.f:aaScale;
  // Sampling offset is opposite the raster point displacement.
- if(useNative){e.InJitterOffsetX=-frame->jitterX;e.InJitterOffsetY=-frame->jitterY;}e.InRenderSubrectDimensions.Width=W;e.InRenderSubrectDimensions.Height=H;e.InReset=resetAA;
+ if(useNative){const float sx[]={-1,1,1,-1,0},sy[]={-1,1,-1,1,0};e.InJitterOffsetX=sx[ngxMode]*frame->jitterX;e.InJitterOffsetY=sy[ngxMode]*frame->jitterY;}e.InRenderSubrectDimensions.Width=W;e.InRenderSubrectDimensions.Height=H;e.InReset=resetAA;
  auto rc=NGX_D3D11_EVALUATE_DLSS_EXT(ctx,h,p,&e);if(NVSDK_NGX_FAILED(rc))return fail("evaluate",rc);
  if(!aaFrames)reshade::log::message(reshade::log::level::info,"Hybrid: first NGX DLAA evaluation succeeded");
  if(useNative){
-   if(jitterTrace){--jitterTrace;char trace[256];sprintf_s(trace,"[DLAA026] eval=%llu enabled=%d amplitude=%.3f raster=(%.5f,%.5f) NGX=(%.5f,%.5f)",nativeEvaluations,int(jitterEnabled),jitterStrength,frame->jitterX,frame->jitterY,e.InJitterOffsetX,e.InJitterOffsetY);reshade::log::message(reshade::log::level::info,trace);}
+   if(jitterTrace){--jitterTrace;char trace[256];sprintf_s(trace,"[DLAA027] mode=%d zero=%d adjust=%d reset=%d eval=%llu enabled=%d amplitude=%.3f raster=(%.5f,%.5f) NGX=(%.5f,%.5f)",ngxMode,int(zeroMotion027),int(adjustMV027),int(e.InReset),nativeEvaluations,int(jitterEnabled),jitterStrength,frame->jitterX,frame->jitterY,e.InJitterOffsetX,e.InJitterOffsetY);reshade::log::message(reshade::log::level::info,trace);}
    if(!nativeEvaluations){char msg[256];sprintf_s(msg,"[DLAA] native FP32 camera motion, %ux%u, reverseZ=%d raster jitter %.4f %.4f",W,H,int(reverse),frame->jitterX,frame->jitterY);reshade::log::message(reshade::log::level::info,msg);}
    ++nativeEvaluations;lastFrame=frame->frame;lastJitterX=frame->jitterX;lastJitterY=frame->jitterY;
    strcpy_s(aaMsg,"DLAA / native camera reprojection");
@@ -631,7 +634,7 @@ void updateAtmosphere(){
 }
 void overlay(effect_runtime*){
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.26 EXP");
+    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.27 EXP");
 
     if(ImGui::CollapsingHeader("DLAA",ImGuiTreeNodeFlags_DefaultOpen)){
         if(ImGui::Checkbox("Enable DLAA",&tryAA)){resetAA=true;updateBridge(false);}
@@ -640,6 +643,11 @@ void overlay(effect_runtime*){
         if(nativeMV){
             if(ImGui::Checkbox("8-phase projection jitter (EXP)",&jitterEnabled))resetAA=true;
             if(jitterEnabled&&ImGui::SliderFloat("Jitter amplitude",&jitterStrength,.1f,1.f))resetAA=true;
+            const char* modes027[]={"Legacy -X -Y","Direct +X +Y","Invert Y +X -Y","Invert X -X +Y","Zero NGX offset"};
+            bool changed027=ImGui::Combo("NGX convention",&ngxMode,modes027,5);
+            changed027|=ImGui::Checkbox("Pass jitter to camera MV shader",&adjustMV027);
+            changed027|=ImGui::Checkbox("Zero motion (parked test only)",&zeroMotion027);
+            if(changed027){resetAA=true;jitterTrace=24;}
             if(ImGui::Button("Trace 24 jitter frames"))jitterTrace=24;
             ImGui::Text("Native frames: %llu | jitter: %.3f, %.3f px",nativeEvaluations,lastJitterX,lastJitterY);
         }
@@ -790,7 +798,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_mo
     reshade::register_event<Event::draw_indexed>(draw_indexed);
     reshade::register_event<Event::reshade_present>(present);
     reshade::register_overlay("NFS Rivals Enhanced",overlay);
-    log("[Rivals] Enhanced Hybrid 0.26 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
+    log("[Rivals] Enhanced Hybrid 0.27 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
