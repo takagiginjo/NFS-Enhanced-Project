@@ -52,8 +52,8 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
     float2 e=float2(d.x,-d.y);
     float3 soft=.25*(sceneTexture.SampleLevel(sceneSampler,uv+d,0).rgb+sceneTexture.SampleLevel(sceneSampler,uv-d,0).rgb+sceneTexture.SampleLevel(sceneSampler,uv+e,0).rgb+sceneTexture.SampleLevel(sceneSampler,uv-e,0).rgb);
     c.rgb=lerp(c.rgb,soft,.65*k);}}
-  if(SI.ca_pixels>0.001){
-    float2 delta=radial/max(len,0.0001)*pow(saturate(len),SI.ca_power)*smoothstep(0.45,0.95,len)*min(SI.ca_pixels,2.0)*px;
+  if(SI.mb_mode<.5 && SI.ca_pixels>0.001){
+    float2 delta=radial/max(len,0.0001)*pow(saturate(len),SI.ca_power)*smoothstep(.62,1.12,len)*min(.48*SI.ca_pixels,1.15)*px;
     c.r+=sceneTexture.SampleLevel(sceneSampler,saturate(uv+delta),0).r-original.r;
     c.b+=sceneTexture.SampleLevel(sceneSampler,saturate(uv-delta),0).b-original.b;
   }
