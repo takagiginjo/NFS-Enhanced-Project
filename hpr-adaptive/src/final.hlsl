@@ -4,7 +4,7 @@ Texture2D<float4> velocity : register(t1);
 Texture2D<float4> depthTex : register(t2);
 SamplerState sceneSampler : register(s0);
 cbuffer TAA : register(b1) { float4 taa[11]; };
-cbuffer Controls : register(b2) { float4 settings; float4 dimensions; float4 rejection; float4 grade; float4 grade2; }; // samples, shutter, CA edge px, max blur px; width,height,1/w,1/h
+cbuffer Controls : register(b2) { float4 settings; float4 dimensions; float4 rejection; float4 grade; float4 grade2; }; // samples, shutter, CA edge px, packed max blur / Mountain Morning / compensation; width,height,1/w,1/h
 float depthAt(float2 uv) { return depthTex.Load(int3(clamp(int2(uv*dimensions.xy),int2(0,0),int2(dimensions.xy)-1),0)).x; }
 float2 rawAt(float2 uv) { return velocity.Load(int3(clamp(int2(uv*dimensions.xy),int2(0,0),int2(dimensions.xy)-1),0)).xy; }
 float2 motionAt(float2 uv,float d) {
@@ -35,8 +35,40 @@ float3 colorAt(float2 uv,float2 ca) {
  return c;
 }
 // Neutral at 100%. Applied once after blur/CA, before HUD, no extra samples.
+float3 MountainMorningInspired(float3 c) {
+  c=saturate(c);
+  float y=dot(c,float3(.2126,.7152,.0722));
+  float shaped=saturate(y+.14*(y-.5)*4*y*(1-y));
+  float3 g=c*(shaped/max(y,.0001));
+  g*=lerp(float3(.91,.97,1.045),float3(1.035,1.015,.965),smoothstep(.2,.78,y));
+  float l=dot(g,float3(.2126,.7152,.0722));
+  float green=smoothstep(.015,.25,c.g-max(c.r,c.b));
+  return saturate(lerp(l.xxx,g,.91-.13*green));
+}
+float mountainAmount(){return fmod(floor(settings.w/128.0),128.0)*.01;}
+float compensationAmount(){return floor(settings.w/16384.0)*.01;}
+float lumaHpr(float3 c){return dot(c,float3(.2126,.7152,.0722));}
+// Luminance-only detail restoration, with strong-edge and overshoot protection.
+float3 compensateDetail(float2 uv,float3 center){
+ float amount=compensationAmount();
+ if(amount<=0)return center;
+ float2 d=dimensions.zw;
+ float y=lumaHpr(scene.SampleLevel(sceneSampler,saturate(uv),0).rgb);
+ float a=lumaHpr(scene.SampleLevel(sceneSampler,saturate(uv+float2(d.x,0)),0).rgb);
+ float b=lumaHpr(scene.SampleLevel(sceneSampler,saturate(uv-float2(d.x,0)),0).rgb);
+ float c=lumaHpr(scene.SampleLevel(sceneSampler,saturate(uv+float2(0,d.y)),0).rgb);
+ float e=lumaHpr(scene.SampleLevel(sceneSampler,saturate(uv-float2(0,d.y)),0).rgb);
+ float lo=min(y,min(min(a,b),min(c,e))),hi=max(y,max(max(a,b),max(c,e)));
+ float range=hi-lo;
+ float gate=1.0-smoothstep(.15,.70,range/max(hi,.12));
+ float detail=(y-.25*(a+b+c+e))*.85*saturate(amount)*gate;
+ float limit=min(.025,range*.08);
+ detail=clamp(detail,max(-.025,lo-limit-y),min(.025,hi+limit-y));
+ return max(0.0,center+detail);
+}
 float3 gradeColor(float3 c) {
- if(all(grade==1.0)&&grade2.x==1.0) return c;
+ float mountain=saturate(mountainAmount());
+ if(all(grade==1.0)&&grade2.x==1.0) return mountain>0?lerp(c,MountainMorningInspired(c),mountain):c;
  float y=dot(c,float3(0.2126,0.7152,0.0722));
  float shadowMask=1.0-smoothstep(0.0,0.6,y);
  float highlightMask=smoothstep(0.4,1.0,y);
@@ -49,7 +81,7 @@ float3 gradeColor(float3 c) {
  c=lerp(y.xxx,c,1.0+v*(v>0.0?1.0-saturate(sat):1.0));
  float t=(grade.z-1.0)*0.14;
  c*=float3(1.0+t,1.0,1.0-t);
- return saturate(c);
+ return saturate(mountain>0?lerp(c,MountainMorningInspired(c),mountain):c);
 }
 // Experimental chase-camera mask: screen ellipse plus optional depth agreement.
  // Not an object ID. Tune with the debug mask; only this region gets rejection.
@@ -67,7 +99,7 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
  float2 radial=(uv-0.5)*2.0;
  float2 ca=lensOffset(uv);
  float softness=floor(settings.z/256.0)*.01*smoothstep(.60,1.34,length(radial));
- float3 center=colorAt(uv,ca);
+ float3 center=compensateDetail(uv,colorAt(uv,ca));
  if(softness>0){
  float2 a=min(2.4*softness*dimensions.zw,max(0.0,min(uv,1-uv)-.5*dimensions.zw));
  float2 b=float2(a.x,-a.y);
@@ -84,7 +116,7 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
  float2 originalMotion=mv;
  float len=length(mv);
  if(!(len>=0.5 && len<1e6)) return float4(gradeColor(center),1);
- mv*=min(1.0,settings.w/max(len,1e-5));
+ mv*=min(1.0,fmod(settings.w,128.0)/max(len,1e-5));
  float2 offset=mv*dimensions.zw;
  // Conservative local edge detection. Raw depth is non-linear; avoid a fixed
  // large tolerance at distant geometry. A velocity validity transition is

@@ -116,12 +116,12 @@ static void present(H q,H swap,const void*src,const void*dst,U count,const void*
  if(edge[5]&&selected_id){skip=!skip;skip_until=GetTickCount64()+8000;show_selection();}
  if(edge[0])mark();if(armed)capture_begin();ReleaseSRWLockExclusive(&lock);}
 #include "gui.h"
-EXP const char *NAME="HPR Enhanced 0.4.6 TAA Soft EXP";EXP const char *DESCRIPTION="Experimental DX11 PS/CS bytecode capture and reversible draw suppression (API 18).";
+EXP const char *NAME="HPR Enhanced 0.4.7 Detail & Mountain EXP";EXP const char *DESCRIPTION="Experimental DX11 PS/CS bytecode capture and reversible draw suppression (API 18).";
 static void event(U ev,void*cb){if(reg_event_for)reg_event_for(mod,ev,cb);else reg_event(ev,cb);}
 static bool setup(H self){mod=self;U bytes=0;H host=0;if(!K32EnumProcessModules(GetCurrentProcess(),modules,sizeof(modules),&bytes))return false;U n=bytes/sizeof(H);if(n>1024)n=1024;for(U i=0;i<n;i++){if(GetProcAddress(modules[i],"ReShadeRegisterAddon")&&GetProcAddress(modules[i],"ReShadeUnregisterAddon")){host=modules[i];break;}}if(!host)return false;
  reg_addon=(void*)GetProcAddress(host,"ReShadeRegisterAddon");unreg_addon=(void*)GetProcAddress(host,"ReShadeUnregisterAddon");reg_event=(void*)GetProcAddress(host,"ReShadeRegisterEvent");reg_event_for=(void*)GetProcAddress(host,"ReShadeRegisterEventForAddon");log_msg=(void*)GetProcAddress(host,"ReShadeLogMessage");if(!reg_addon||!unreg_addon||(!reg_event&&!reg_event_for))return false;
  U len=GetModuleFileNameA(self,folder,480);if(!len||len>=480)return false;while(len&&folder[len-1]!='\\'&&folder[len-1]!='/')len--;folder[len]=0;str_cat(folder,"HPR_ShaderHunter");CreateDirectoryA(folder,0);char p[768];path(p,"Shaders");CreateDirectoryA(p,0);
  path(ini,"Enhanced.ini");if(!reg_addon(self,18))return false;registered=true;
  event(20,(void*)fov_map);event(21,(void*)fov_unmap);event(26,(void*)init_pipe);event(28,(void*)destroy_pipe);event(3,(void*)destroy_context);event(70,(void*)destroy_context);event(42,(void*)bind_pipe);event(41,(void*)bind_rt);event(44,(void*)bind_vp);event(52,(void*)draw);event(53,(void*)draw_indexed);event(54,(void*)dispatch);event(74,(void*)present);
- H f=file("Hunter.log",false);close_file(f);settings_read();settings_save();settings_log();setup_gui(host);say("HPR Enhanced 0.4.6 TAA Soft EXP | API 18 | Ctrl+F8 capture; F7 filter; F9/F10 select; F11 toggle; F6 mark; F12 restore (all with Ctrl).");return true;}
+ H f=file("Hunter.log",false);close_file(f);settings_read();settings_save();settings_log();setup_gui(host);say("HPR Enhanced 0.4.7 Detail & Mountain EXP | API 18 | Ctrl+F8 capture; F7 filter; F9/F10 select; F11 toggle; F6 mark; F12 restore (all with Ctrl).");return true;}
 int WIN DllMain(H self,U reason,H reserved){(void)reserved;if(reason==1){DisableThreadLibraryCalls(self);return setup(self)?1:0;}if(reason==0&&registered&&unreg_addon){cleanup_gui();unreg_addon(self);}return 1;}

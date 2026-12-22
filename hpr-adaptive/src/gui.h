@@ -24,7 +24,8 @@ static void gui_overlay(H runtime){(void)runtime;if(!gui)return;
  if(gui_check("Native sharpening",&enabled)){sharp=enabled?1:0;changed=true;}
  bool soft=taa_soft!=0;if(gui_check("Remove TAA sharpening (native TAA only)",&soft)){taa_soft=soft?1:0;changed=true;}
  gui_text("Leave TAA filter OFF with external DLAA; disable native sharpening for either mode.");
- gui_text("Custom CAS: ReShade Home > HPR Enhanced - Adaptive CAS.");
+ gui_text("Compensated sharpening (pre-HUD, native sharpening/CA off)");changed=gui_slider_max("##hpr_compensated",&compensated_sharp,100)||changed;
+ gui_text("Mild detail recovery; start at 25-35%. Also usable with DLAA.");
  gui_section("Peripheral optics");gui_text("Peripheral defocus (%)");changed=gui_slider_max("##hpr_lens",&lens_pct,100)||changed;bool nca=nativeca!=0;if(gui_check("Native chromatic aberration",&nca)){nativeca=nca?1:0;changed=true;}
  gui_text("Custom CA (native sharpening and CA must be off)");changed=gui_slider_max("##hpr_ca",&customca,100)||changed;
  gui_section("Lighting (native)");gui_text("Exposure / light accumulation");changed=gui_slider("##hpr_exp",&exposure)||changed;gui_text("Bloom intensity");changed=gui_slider("##hpr_bloom",&bloom)||changed;
@@ -35,7 +36,8 @@ static void gui_overlay(H runtime){(void)runtime;if(!gui)return;
  gui_text("Temperature (0 = cool, 200 = warm)");changed=gui_slider("##hpr_temp",&temperature)||changed;
  gui_text("Shadow lift");changed=gui_slider("##hpr_shadows",&shadows)||changed;
  gui_text("Highlight gain");changed=gui_slider("##hpr_highlights",&highlights)||changed;
- if(gui_button("Reset color lab")){contrast=vibrancy=temperature=shadows=highlights=100;changed=true;}
+ gui_text("Mountain Morning (inspired)");changed=gui_slider_max("##hpr_mountain",&mountain_morning,100)||changed;
+ if(gui_button("Reset color lab")){contrast=vibrancy=temperature=shadows=highlights=100;mountain_morning=0;changed=true;}
  gui_section("Native motion blur");gui_text("Motion blur intensity (experimental)");
  changed=gui_slider("##hpr_mb",&mb)||changed;
  gui_section("Vector Motion Blur (experimental)");
