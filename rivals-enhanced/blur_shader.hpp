@@ -33,7 +33,8 @@ float4 sampleScene(float2 uv,float lod) {
     [branch] if(temporal.x>0.5){
         float4 raw=originalMask.SampleLevel(sceneSampler,uv,lod);v.a=raw.a;
         [branch] if(temporal.w>.5){
-            if(temporal.w<1.5 || (temporal.w<2.5 && uv.x<.5))v.rgb=raw.rgb;
+            if(temporal.w>4.5)v.rgb=lerp(v.rgb,float3(.05,.75,.05),.65);
+            else if(temporal.w<1.5 || (temporal.w<2.5 && uv.x<.5))v.rgb=raw.rgb;
             else if(temporal.w>2.5){
                 float region=(1.0-smoothstep(.18,.32,abs(uv.x-.5)))*smoothstep(.38,.52,uv.y)*(1.0-smoothstep(.93,1.0,uv.y));
                 float mask=region*(1.0-smoothstep(.12,.55,raw.a));

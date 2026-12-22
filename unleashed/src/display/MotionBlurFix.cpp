@@ -143,6 +143,9 @@ bool BeginHybridFrame(uintptr_t wr,float amount,JitterScope& saved) noexcept {
         if ((passive?aaMode!=5u:aaMode!=0u) ||
             *reinterpret_cast<const uint8_t*>(settings+kOffWrsRenderEnable)==0 ||
             *reinterpret_cast<const uint32_t*>(wr+kOffWrViewCount)!=1u) return false;
+        // Passive capture validates the actual dimensions/jitter at the velocity hook,
+        // not before the game prepares its native SMAA view.
+        if(passive)return true;
         const uintptr_t view=wr+kOffWrViews;
         if (*reinterpret_cast<const uint32_t*>(view+kOffViewIndex)!=0u ||
             !*reinterpret_cast<const uint8_t*>(view+kOffViewMotionBlurEnabled)) return false;
@@ -153,8 +156,6 @@ bool BeginHybridFrame(uintptr_t wr,float amount,JitterScope& saved) noexcept {
         if(w<320||h<180||w>16384||h>16384||*reinterpret_cast<const uint32_t*>(rv+kOffRenderViewProjType)!=0u) return false;
         const float x=*reinterpret_cast<const float*>(rv+0x40), y=*reinterpret_cast<const float*>(rv+0x44);
         if(!std::isfinite(x)||!std::isfinite(y)) return false;
-        // SMAA owns the projection and its two-phase jitter. Never mutate or restore it here.
-        if(passive) return std::fabs(x*float(w))<=.75f && std::fabs(y*float(h))<=.75f;
         if(std::fabs(x)>1e-7f||std::fabs(y)>1e-7f) return false;
         if(amount>0 && !*reinterpret_cast<const uint8_t*>(view+kOffViewIsCameraCut)){
             uint32_t phase=(frame%8u)+1u;
@@ -304,6 +305,8 @@ void __fastcall Hooked_WorldRendererDraw(void* self, void* arg2) {
     if (!g_shuttingDown.load(std::memory_order_acquire)) {
         JitterScope saved{};
         const bool hybrid=BeginHybridFrame(reinterpret_cast<uintptr_t>(self),g_dlaaAmplitude.load(),saved);
+        static std::atomic<unsigned> passiveAttempts{0};
+        if(g_dlaaAmplitude.load()>1.f){const unsigned i=++passiveAttempts;if(i==1||i%300==0)log::Info("Hybrid035 passive draw gate: attempt=%u accepted=%d",i,int(hybrid));}
         SetHybridCaptureThread(hybrid?GetCurrentThreadId():0);
         if(!hybrid&&!g_scenePassRequested.load()) TrySkipStaticMotionBlurAllViewsSeh(reinterpret_cast<uintptr_t>(self));
         g_worldRendererDrawHook->call<void>(self, arg2);
@@ -342,6 +345,7 @@ void OnCalcVelocityMotionBlurScale(SafetyHookContext& ctx) {
     if(capture){
         HybridDlaaFrame f{};
         const bool ok=CaptureHybridDlaaFrame(ctx.rsi,ctx.r15,f);
+        if(g_dlaaAmplitude.load()>1.f){static std::atomic<unsigned> attempts{0};const unsigned i=++attempts;if(i==1||i%300==0)log::Info("Hybrid035 velocity capture: attempt=%u accepted=%d frame=%u size=%ux%u jitter=(%.4f,%.4f)",i,int(ok),f.frame,f.width,f.height,f.jitterX,f.jitterY);}
         AcquireSRWLockExclusive(&g_dlaaLock);
         g_dlaaFrame=f; g_dlaaValid=ok;
         ReleaseSRWLockExclusive(&g_dlaaLock);

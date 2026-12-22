@@ -82,7 +82,9 @@ struct HybridDlaaFrame {
 };
 static_assert(sizeof(HybridDlaaFrame)==92);
 bool nativeMV=true, jitterEnabled=true;
-bool smaaCoexist=false;
+bool smaaCoexist=true,taaProofTint=false;
+unsigned long long taaAttempts=0,taaPresentTicks=0;
+char lastTaaBlock[128]="";
 unsigned jitterTrace=24;
 int ngxMode=1;
 bool zeroMotion027=false, adjustMV027=true;
@@ -92,7 +94,7 @@ int velocitySource031=1;
 float nativeScale031=-1.f;
 float taaCarJitter=1.f,taaCarClamp=0.f;
 int dlaaOutputMode=0;
-int temporalMethod=0; // 0 DLAA, 1 custom TAA
+int temporalMethod=1; // 0 DLAA, 1 custom TAA
 float taaFeedback=.88f;
 int taaResolveMode=2;
 float taaEdgeAA=.35f,taaReject=.65f,taaCompensation=.15f,taaSpecular=.50f;
@@ -104,8 +106,8 @@ char motionStatus[120]="Waiting for native camera bridge";
 using FrameFn=int(*)(HybridDlaaFrame*);
 using RequestFn=void(*)(float);
 template<class T> T proxyFn(const char* name){
- auto m=GetModuleHandleW(L"dinput8.dll");
- return m?reinterpret_cast<T>(GetProcAddress(m,name)):nullptr;
+ for(auto module:{L"dinput8.dll",L"RivalsUnleashed.asi"}){auto handle=GetModuleHandleW(module);if(handle){auto fn=GetProcAddress(handle,name);if(fn)return reinterpret_cast<T>(fn);}}
+ return nullptr;
 }
 void updateBridge(bool enabled){
  auto request=proxyFn<RequestFn>("RivalsHybridDlaaRequest");
@@ -188,7 +190,7 @@ struct AaLab {
   float sign=taaInvertJitter?-1.f:1.f;params.jitter[0]=sign*frame->jitterX;params.jitter[1]=sign*frame->jitterY;params.width=W;params.height=H;params.feedback=taaFeedback;params.reset=resetAA?1u:0u;params.carJitter=taaCarJitter;params.carClamp=taaCarClamp;params.enhanced=UINT(taaResolveMode);params.reverseZ=reverse?1u:0u;params.edgeAA=taaEdgeAA;params.rejectStrength=taaReject;params.compensation=taaCompensation;params.specular=taaSpecular;
   c->UpdateSubresource(taaCB.Get(),0,nullptr,&params,0,0);ID3D11ShaderResourceView* inputs[]={sceneView,historyView.Get(),mvView.Get(),depthView};
   c->CSSetShader(taaCS.Get(),nullptr,0);c->CSSetShaderResources(0,4,inputs);c->CSSetUnorderedAccessViews(0,1,outUav.GetAddressOf(),nullptr);c->CSSetConstantBuffers(0,1,taaCB.GetAddressOf());c->CSSetSamplers(0,1,taaSampler.GetAddressOf());c->Dispatch((W+7)/8,(H+7)/8,1);c->ClearState();c->CopyResource(history.Get(),out.Get());
-  if(jitterTrace||aaFrames%300==0){if(jitterTrace)--jitterTrace;char msg[320];sprintf_s(msg,"[TAA034] eval=%llu reset=%u frame=%u feedback=%.2f jitter=(%.5f,%.5f) source=%d scale=%.2f carJitter=%.2f clamp=%.2f resolve=%u edge=%.2f reject=%.2f detail=%.2f spec=%.2f smaa=%d",aaFrames+1,params.reset,frame->frame,taaFeedback,params.jitter[0],params.jitter[1],velocitySource031,nativeScale031,taaCarJitter,taaCarClamp,params.enhanced,taaEdgeAA,taaReject,taaCompensation,taaSpecular,int(smaaCoexist));reshade::log::message(reshade::log::level::info,msg);}
+  if(jitterTrace||aaFrames%300==0){if(jitterTrace)--jitterTrace;char msg[320];sprintf_s(msg,"[TAA035] eval=%llu reset=%u frame=%u feedback=%.2f jitter=(%.5f,%.5f) source=%d scale=%.2f carJitter=%.2f clamp=%.2f resolve=%u edge=%.2f reject=%.2f detail=%.2f spec=%.2f smaa=%d",aaFrames+1,params.reset,frame->frame,taaFeedback,params.jitter[0],params.jitter[1],velocitySource031,nativeScale031,taaCarJitter,taaCarClamp,params.enhanced,taaEdgeAA,taaReject,taaCompensation,taaSpecular,int(smaaCoexist));reshade::log::message(reshade::log::level::info,msg);}
   ++nativeEvaluations;++aaFrames;lastFrame=frame->frame;lastJitterX=frame->jitterX;lastJitterY=frame->jitterY;lastNative=true;resetAA=false;strcpy_s(aaMsg,"TAA / native camera reprojection");return true;
  }
  NVSDK_NGX_D3D11_DLSS_Eval_Params e{};e.Feature.pInColor=rgb;e.Feature.pInOutput=out.Get();e.pInDepth=z;e.pInMotionVectors=mv.Get();e.InMVScaleX=e.InMVScaleY=useNative?1.f:aaScale;
@@ -284,11 +286,14 @@ void present(effect_runtime *rt){
     if(rt->get_device()->get_api()!=device_api::d3d11)return;
     std::lock_guard<std::recursive_mutex> lock(mutex);captured.clear();
     updateBridge(tryAA&&(temporalMethod==1||ngxDevice)&&(mode==vector_blur||mode==off)&&!previewInput&&(temporalMethod==1||aaFrames>0));
+    if(temporalMethod==1&&(++taaPresentTicks==1||taaPresentTicks%300==0)){
+      char msg[256];sprintf_s(msg,"[TAA035 heartbeat] enabled=%d coexist=%d bridge=%d presents=%llu attempts=%llu eval=%llu status=%s",int(tryAA),int(smaaCoexist),int(bridgeRequested),taaPresentTicks,taaAttempts,aaFrames,aaMsg);log(msg);
+    }
     updateAtmosphere();
     auto serial=proxyFn<unsigned long long(*)()>("RivalsHybridGradeSerial");
     if(serial)lastNativeGradeSerial=serial();
     auto scene=proxyFn<void(*)(int)>("RivalsHybridScenePassRequest");
-    if(scene) scene((haze>0||edgeBlur>0||aoPower>0||profiles[activeGrade][0]!=0||profiles[activeGrade][1]!=0||profiles[activeGrade][2]!=0||profiles[activeGrade][3]!=0)?1:0);
+    if(scene) scene((bridgeRequested||haze>0||edgeBlur>0||aoPower>0||profiles[activeGrade][0]!=0||profiles[activeGrade][1]!=0||profiles[activeGrade][2]!=0||profiles[activeGrade][3]!=0)?1:0);
     auto it=resources.find(rt->get_device());if(it!=resources.end())it->second.gradedThisFrame=false;
 }
 Resources &prepare(device *dev,ID3D11DeviceContext *ctx){
@@ -485,7 +490,7 @@ template<class F> bool draw_impl(command_list *cmd,uint32_t count,uint32_t insta
     {
         Inside internal;
         const bool ngxDepth=dr && dr.Get()!=target.Get() && desc(dr.Get(),dd) && dims(td,dd) && (dd.BindFlags&D3D11_BIND_SHADER_RESOURCE) && dd.SampleDesc.Count==1;
-        if(temporalMethod==0 && ngxRequest && (hybridAuto||hybridManual) && GetTickCount64()-hybridStart>=1000ULL*hybridDelay && ngxDepth && !previewInput && (mode==vector_blur||mode==off) && ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE){
+        if(tryAA && temporalMethod==0 && ngxRequest && (hybridAuto||hybridManual) && GetTickCount64()-hybridStart>=1000ULL*hybridDelay && ngxDepth && !previewInput && (mode==vector_blur||mode==off) && ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE){
             hybridManual=false; log("[NGX] delayed init begin"); testNgx(ctx); log(ngxStatus);
         }
         if(tryAA && temporalMethod==0 && !ngxDevice)strcpy_s(aaMsg,"NGX unavailable: see status");
@@ -497,8 +502,21 @@ template<class F> bool draw_impl(command_list *cmd,uint32_t count,uint32_t insta
         auto getFrame=proxyFn<FrameFn>("RivalsHybridDlaaFrame");
         bool liveFrame=nativeMV&&getFrame&&getFrame(&frame);
         strcpy_s(motionStatus,liveFrame?(smaaCoexist?"Passive SMAA T2x camera matrices received":"Native camera matrices received"):getFrame?(smaaCoexist?"Awaiting native SMAA T2x view (game AA must be SMAA T2x)":"Native camera bridge awaiting eligible view (native AA must be Off)"):"Native camera bridge proxy not detected");
-        bool usedAA=tryAA&&(temporalMethod==1||ngxDevice)&&ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE&&ngxDepth&&(mode==vector_blur||mode==off)&&!previewInput&&aaLab.run(ctx,cr.Get(),dr.Get(),cap.depth.Get(),velocity.Get(),color.Get(),cd.Width,cd.Height,liveFrame?&frame:nullptr);
-        if(usedAA){ctx->PSSetShaderResources(1,1,aaLab.view.GetAddressOf());ctx->PSSetShaderResources(5,1,color.GetAddressOf());controls.temporal[0]=1.f;controls.temporal[3]=float(dlaaOutputMode);}else resetAA=true;
+        bool usedAA=false;
+        const bool eligible=tryAA&&(temporalMethod==1||ngxDevice)&&ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE&&ngxDepth&&(mode==vector_blur||mode==off)&&!previewInput;
+        if(temporalMethod==1){
+          ++taaAttempts;
+          if(!tryAA)strcpy_s(aaMsg,"TAA disabled");
+          else if(!ngxDepth)strcpy_s(aaMsg,"TAA blocked: depth invalid");
+          else if(!eligible)strcpy_s(aaMsg,"TAA blocked: motion blur/debug mode");
+          else if(!liveFrame)strcpy_s(aaMsg,!nativeMV?"TAA blocked: native camera disabled":!getFrame?"TAA blocked: bridge export missing":"TAA blocked: no native frame");
+          else if(frame.width!=cd.Width||frame.height!=cd.Height)sprintf_s(aaMsg,"TAA blocked: frame %ux%u vs scene %ux%u",frame.width,frame.height,cd.Width,cd.Height);
+          else usedAA=aaLab.run(ctx,cr.Get(),dr.Get(),cap.depth.Get(),velocity.Get(),color.Get(),cd.Width,cd.Height,&frame);
+          if(!usedAA&&(strcmp(lastTaaBlock,aaMsg)!=0||taaAttempts%300==0)){
+            strcpy_s(lastTaaBlock,aaMsg);char msg[320];sprintf_s(msg,"[TAA035 blocked] attempt=%llu eval=%llu request=%d export=%d native=%d coexist=%d depth=%d frame=%ux%u scene=%ux%u reason=%s",taaAttempts,aaFrames,int(bridgeRequested),int(getFrame!=nullptr),int(liveFrame),int(smaaCoexist),int(ngxDepth),frame.width,frame.height,cd.Width,cd.Height,aaMsg);log(msg);
+          }else if(usedAA)lastTaaBlock[0]=0;
+        }else if(eligible)usedAA=aaLab.run(ctx,cr.Get(),dr.Get(),cap.depth.Get(),velocity.Get(),color.Get(),cd.Width,cd.Height,liveFrame?&frame:nullptr);
+        if(usedAA){ctx->PSSetShaderResources(1,1,aaLab.view.GetAddressOf());ctx->PSSetShaderResources(5,1,color.GetAddressOf());controls.temporal[0]=1.f;controls.temporal[3]=temporalMethod==1?(taaProofTint?5.f:0.f):float(dlaaOutputMode);}else resetAA=true;
         if(!tryAA)updateBridge(false);
         ctx->UpdateSubresource(r.cb.Get(),0,nullptr,&controls,0,0);
         ID3D11Buffer *cb=r.cb.Get();ctx->PSSetConstantBuffers(13,1,&cb);
@@ -669,15 +687,16 @@ void updateAtmosphere(){
 }
 void overlay(effect_runtime*){
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.34 EXP");
+    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.35 EXP");
 
     if(ImGui::CollapsingHeader("Temporal antialiasing",ImGuiTreeNodeFlags_DefaultOpen)){
-        if(ImGui::Combo("AA method",&temporalMethod,"DLAA (NGX)\0TAA (experimental)\0")){updateBridge(false);aaLab.clear();tryAA=true;aaFrames=nativeEvaluations=0;jitterTrace=24;if(temporalMethod==0&&!ngxDevice)ngxRequest=true;}
+        if(ImGui::Combo("AA method",&temporalMethod,"DLAA (NGX)\0TAA (experimental)\0")){updateBridge(false);aaLab.clear();tryAA=true;aaFrames=nativeEvaluations=0;jitterTrace=24;taaAttempts=taaPresentTicks=0;lastTaaBlock[0]=0;reshade::set_config_value(nullptr,section,"TemporalMethod035",temporalMethod);if(temporalMethod==0&&!ngxDevice)ngxRequest=true;}
         if(temporalMethod==1){ImGui::TextUnformatted(smaaCoexist?"TAA requires native camera motion and game SMAA T2x.":"TAA requires native camera motion and game AA Off.");if(ImGui::Combo("TAA resolve",&taaResolveMode,"Classic 0.31\0SMAA-inspired enhanced\0SMAA coexist quality 0.34\0")){resetAA=true;jitterTrace=24;}if(taaResolveMode){bool changed=false;changed|=ImGui::SliderFloat("Spatial edge AA",&taaEdgeAA,0.f,1.f,"%.2f");changed|=ImGui::SliderFloat("Dual-gated history rejection",&taaReject,0.f,1.f,"%.2f");changed|=ImGui::SliderFloat("History detail compensation",&taaCompensation,0.f,.5f,"%.2f");if(taaResolveMode==2)changed|=ImGui::SliderFloat("Specular temporal stability",&taaSpecular,0.f,1.f,"%.2f");if(changed){resetAA=true;jitterTrace=24;}}if(ImGui::SliderFloat("TAA history weight",&taaFeedback,.50f,.97f,"%.2f"))resetAA=true;if(ImGui::Checkbox("Invert TAA sampling jitter",&taaInvertJitter))resetAA=true;if(ImGui::SliderFloat("Car sampling jitter",&taaCarJitter,-1.f,1.f,"%.2f")){resetAA=true;jitterTrace=24;}if(ImGui::SliderFloat("Car history clamp relaxation",&taaCarClamp,0.f,.5f,"%.2f")){resetAA=true;jitterTrace=24;}}
-        if(ImGui::Checkbox("Enable temporal AA",&tryAA)){resetAA=true;updateBridge(false);}
+        if(ImGui::Checkbox("Enable temporal AA",&tryAA)){resetAA=true;updateBridge(false);reshade::set_config_value(nullptr,section,"TemporalEnabled035",tryAA);}
+        if(temporalMethod==1){ImGui::Checkbox("TAA proof tint (green when executed)",&taaProofTint);ImGui::Text("TAA attempts: %llu | resolved: %llu",taaAttempts,aaFrames);ImGui::TextUnformatted(motionStatus);}
         ImGui::Text("%s | Evaluations: %llu",aaMsg,aaFrames);
-        if(ImGui::Checkbox("Native camera motion (FP32)",&nativeMV)){resetAA=true;jitterTrace=24;updateBridge(false);}
-        if(ImGui::Checkbox("Native SMAA T2x coexist (passive jitter)",&smaaCoexist)){updateBridge(false);aaLab.clear();resetAA=true;aaFrames=nativeEvaluations=0;jitterTrace=24;}
+        if(ImGui::Checkbox("Native camera motion (FP32)",&nativeMV)){resetAA=true;jitterTrace=24;updateBridge(false);reshade::set_config_value(nullptr,section,"TemporalNative035",nativeMV);}
+        if(ImGui::Checkbox("Native SMAA T2x coexist (passive jitter)",&smaaCoexist)){updateBridge(false);aaLab.clear();resetAA=true;aaFrames=nativeEvaluations=taaAttempts=taaPresentTicks=0;jitterTrace=24;reshade::set_config_value(nullptr,section,"TemporalCoexist035",smaaCoexist);}
         if(smaaCoexist)ImGui::TextUnformatted("Set game AA to SMAA T2x. Native jitter is read only; no custom jitter injection.");
         if(nativeMV){
             if(!smaaCoexist&&ImGui::Checkbox("8-phase projection jitter (EXP)",&jitterEnabled))resetAA=true;
@@ -819,6 +838,10 @@ extern "C" __declspec(dllexport) const char *NAME="NFS Rivals Enhanced";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Rivals v0.4: VMB, HDR grade and pre-FXAA fallback, CA.";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_module){
     if(!reshade::register_addon(addon,reshade_module))return false;
+    reshade::get_config_value(nullptr,section,"TemporalMethod035",temporalMethod);temporalMethod=std::clamp(temporalMethod,0,1);
+    reshade::get_config_value(nullptr,section,"TemporalEnabled035",tryAA);
+    reshade::get_config_value(nullptr,section,"TemporalNative035",nativeMV);
+    reshade::get_config_value(nullptr,section,"TemporalCoexist035",smaaCoexist);
     reshade::get_config_value(nullptr,section,"Mode",mode);mode=std::clamp(mode,0,4);
     reshade::get_config_value(nullptr,section,"QualityV3",quality);quality=std::clamp(quality,0,1);
     reshade::get_config_value(nullptr,section,"Intensity",intensity);intensity=std::clamp(intensity,0,400);
@@ -843,7 +866,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_mo
     reshade::register_event<Event::draw_indexed>(draw_indexed);
     reshade::register_event<Event::reshade_present>(present);
     reshade::register_overlay("NFS Rivals Enhanced",overlay);
-    log("[Rivals] Enhanced Hybrid 0.34 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
+    log("[Rivals] Enhanced Hybrid 0.35 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
