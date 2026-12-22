@@ -38,7 +38,7 @@ jobs:
         run: .\build-rivals-enhanced\Release\shader_check.exe unleashed/src/display/Tonemapper.cpp
       - uses: actions/upload-artifact@v4
         with:
-          name: Rivals-Hybrid-028-EXP-ASI
+          name: Rivals-Hybrid-029-EXP-ASI
           path: |
             build-rivals-enhanced/Release/*.addon64
             build-ru/**/dinput8.dll

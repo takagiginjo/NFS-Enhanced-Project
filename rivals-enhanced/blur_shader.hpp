@@ -12,9 +12,35 @@ cbuffer Controls : register(b13) {
     float nativeMask; float autoFlow; float depthReject; float haveDepth;
     float shutterSoftness; float lengthScale; float2 spare; float4 fogParams; float4 gradeParams; float4 temporal;
 };
+float rawLuma(float3 c){return dot(max(c,0),float3(.2126,.7152,.0722));}
+float3 carSpatialAA(float2 uv,float3 center){
+    uint w,h;originalMask.GetDimensions(w,h);float2 d=1.0/float2(w,h);
+    float3 n=originalMask.SampleLevel(sceneSampler,saturate(uv-float2(0,d.y)),0).rgb;
+    float3 s=originalMask.SampleLevel(sceneSampler,saturate(uv+float2(0,d.y)),0).rgb;
+    float3 e=originalMask.SampleLevel(sceneSampler,saturate(uv+float2(d.x,0)),0).rgb;
+    float3 wv=originalMask.SampleLevel(sceneSampler,saturate(uv-float2(d.x,0)),0).rgb;
+    float lc=rawLuma(center),ln=rawLuma(n),ls=rawLuma(s),le=rawLuma(e),lw=rawLuma(wv);
+    float hi=max(lc,max(max(ln,ls),max(le,lw))),lo=min(lc,min(min(ln,ls),min(le,lw)));
+    float span=hi-lo;if(span<max(.015,hi*.10))return center;
+    float gx=abs(le-lw),gy=abs(ls-ln);
+    float2 axis=gx>gy?float2(d.x,0):float2(0,d.y);
+    float3 a=originalMask.SampleLevel(sceneSampler,saturate(uv-axis*.5),0).rgb;
+    float3 b=originalMask.SampleLevel(sceneSampler,saturate(uv+axis*.5),0).rgb;
+    return lerp(center,(a+b)*.5,.70*saturate(span/max(.015,hi)));
+}
 float4 sampleScene(float2 uv,float lod) {
     float4 v=sceneColor.SampleLevel(sceneSampler,uv,lod);
-    [branch] if(temporal.x>0.5) v.a=originalMask.SampleLevel(sceneSampler,uv,lod).a;
+    [branch] if(temporal.x>0.5){
+        float4 raw=originalMask.SampleLevel(sceneSampler,uv,lod);v.a=raw.a;
+        [branch] if(temporal.w>.5){
+            if(temporal.w<1.5 || (temporal.w<2.5 && uv.x<.5))v.rgb=raw.rgb;
+            else if(temporal.w>2.5){
+                float region=(1.0-smoothstep(.18,.32,abs(uv.x-.5)))*smoothstep(.38,.52,uv.y)*(1.0-smoothstep(.93,1.0,uv.y));
+                float mask=region*(1.0-smoothstep(.12,.55,raw.a));
+                [branch] if(mask>.001){float3 c=raw.rgb;if(temporal.w>3.5)c=carSpatialAA(uv,c);v.rgb=lerp(v.rgb,c,mask);}
+            }
+        }
+    }
     return v;
 }
 float2 decode(float2 uv) {
