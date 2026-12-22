@@ -15,10 +15,14 @@ float2 motionAt(float2 uv,float d) {
  float2 camera=abs(prev.z)>1e-5?(prev.xy/prev.z-ndc)*float2(0.5,-0.5):float2(0,0);
  return any(raw>0.0)? -(raw*2.0-1.0):camera;
 }
+float2 lensOffset(float2 p){
+ float2 r=p*2-1;float d=length(r);float k=smoothstep(.60,1.16,d);
+ float2 o=r/max(d,.001)*k*k*fmod(settings.z,256.0)*.0115*dimensions.zw;
+ return sign(o)*min(abs(o),max(0.0,min(p,1-p)-.5*dimensions.zw));}
 float3 pointColorAt(float2 uv,float2 ca) {
  int2 p=clamp(int2(uv*dimensions.xy),int2(0,0),int2(dimensions.xy)-1);
  float3 c=scene.Load(int3(p,0)).rgb;
- if(settings.z>0.0) {
+ if(any(ca!=0.0)) {
   int2 pr=clamp(int2((uv+ca)*dimensions.xy),int2(0,0),int2(dimensions.xy)-1);
   int2 pb=clamp(int2((uv-ca)*dimensions.xy),int2(0,0),int2(dimensions.xy)-1);
   c.r=scene.Load(int3(pr,0)).r; c.b=scene.Load(int3(pb,0)).b;
@@ -27,7 +31,7 @@ float3 pointColorAt(float2 uv,float2 ca) {
 }
 float3 colorAt(float2 uv,float2 ca) {
  float3 c=scene.SampleLevel(sceneSampler,saturate(uv),0).rgb;
- if(settings.z>0.0) { c.r=scene.SampleLevel(sceneSampler,saturate(uv+ca),0).r; c.b=scene.SampleLevel(sceneSampler,saturate(uv-ca),0).b; }
+ if(any(ca!=0.0)) { c.r=scene.SampleLevel(sceneSampler,saturate(uv+ca),0).r; c.b=scene.SampleLevel(sceneSampler,saturate(uv-ca),0).b; }
  return c;
 }
 // Neutral at 100%. Applied once after blur/CA, before HUD, no extra samples.
@@ -61,8 +65,14 @@ float3 gradeColor(float3 c) {
  }
 float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
  float2 radial=(uv-0.5)*2.0;
- float2 ca=radial*dot(radial,radial)*0.5*settings.z*dimensions.zw;
+ float2 ca=lensOffset(uv);
+ float softness=floor(settings.z/256.0)*.01*smoothstep(.60,1.34,length(radial));
  float3 center=colorAt(uv,ca);
+ if(softness>0){
+ float2 a=min(2.4*softness*dimensions.zw,max(0.0,min(uv,1-uv)-.5*dimensions.zw));
+ float2 b=float2(a.x,-a.y);
+ float3 soft=.25*(colorAt(uv+a,lensOffset(uv+a))+colorAt(uv-a,lensOffset(uv-a))+colorAt(uv+b,lensOffset(uv+b))+colorAt(uv-b,lensOffset(uv-b)));
+ center=lerp(center,soft,.8*softness);}
  if(settings.x<1.0) return float4(gradeColor(center),1);
  bool carOnly=rejection.y==1.0;
  bool globalReject=rejection.y==0.0;
@@ -121,9 +131,11 @@ float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
   }
   // At discontinuities, prevent the bilinear footprint itself from
   // importing background colour. Retain CA in the ordinary path.
-  float3 tap=colorAt(q,ca);
+  float2 lensQ=q;
+ if(softness>0){float angle=float(i)*2.399963; lensQ=clamp(q+float2(cos(angle),sin(angle))*softness*1.65*dimensions.zw,.5*dimensions.zw,1-.5*dimensions.zw);}
+ float3 tap=colorAt(lensQ,lensOffset(lensQ));
   if(protect>0.0 && edge>0.0) {
-   tap=lerp(tap,pointColorAt(q,ca),edge*protect);
+   tap=lerp(tap,pointColorAt(q,lensOffset(q)),edge*protect);
   }
   sum+=tap*w;weight+=w;
  }
