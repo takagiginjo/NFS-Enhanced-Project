@@ -2,7 +2,7 @@ name: Build The Run Enhanced x86
 on:
   workflow_dispatch:
   push:
-    branches: [the-run-enhanced, experiment/the-run-vmb2]
+    branches: [the-run-enhanced, experiment/run-edge-ca]
     paths:
       - 'src/games/nfstr/**'
       - '.github/workflows/the-run.yml'
