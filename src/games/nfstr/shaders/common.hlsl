@@ -397,6 +397,19 @@ void T_ColorMatrix() {
   tmi.color = lerp(x, adjusted, SI.tone_mode >= 1.5 ? 1.0 : saturate(SI.tone_matrix));
 }
 
+// Independent procedural atmosphere grade; no Rivals game LUT or texture is embedded.
+float3 MountainMorningInspired(float3 c) {
+  c = saturate(c);
+  float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+  float shaped = saturate(y + 0.14 * (y - 0.5) * 4.0 * y * (1.0 - y));
+  float3 grade = c * (shaped / max(y, 0.0001));
+  float3 tint = lerp(float3(0.91, 0.97, 1.045), float3(1.035, 1.015, 0.965), smoothstep(0.20, 0.78, y));
+  grade *= tint;
+  float chroma = dot(grade, float3(0.2126, 0.7152, 0.0722));
+  float greenDominance = smoothstep(0.015, 0.25, c.g - max(c.r, c.b));
+  grade = lerp(chroma.xxx, grade, 0.91 - 0.13 * greenDominance);
+  return saturate(grade);
+}
 float4 T_GetFinalColor() {
   float3 x = tmi.color;
 
@@ -420,6 +433,7 @@ float4 T_GetFinalColor() {
   x += (SI.tone_mid - 1.0) * x * (1.0 - saturate(x));
   x += SI.tone_black * (1.0 - saturate(x));
   x *= float3(1 + 0.15 * SI.tint, 1, 1 - 0.15 * SI.tint);
+  if (SI.mountain_morning > 0.0) x = lerp(x, MountainMorningInspired(x), saturate(SI.mountain_morning));
   return float4(saturate(x), 0);
 }
 #endif

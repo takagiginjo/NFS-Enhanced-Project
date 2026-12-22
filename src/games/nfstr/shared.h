@@ -43,6 +43,7 @@ struct ShaderInjectData {
   float tone_mode; float tone_gamma; float tone_shadow; float tone_black;
   float tone_mid; float tone_highlight; float tone_matrix; float tone_toe;
   float aa_mode; float aa_edge_threshold; float aa_search; float ao_normal_weight;
+  float mountain_morning; float atmosphere_pad0; float atmosphere_pad1; float atmosphere_pad2;
 };
 
 #define SI shader_injection

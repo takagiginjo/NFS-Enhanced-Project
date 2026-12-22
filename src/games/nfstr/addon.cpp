@@ -289,6 +289,12 @@ renodx::utils::settings::Settings settings = {
         .default_value = 0.12f, .label = "Legacy Shadow Compensation", .section = "SDR Tonemapping",
         .min = 0.00f, .max = 0.50f, .format = "%.2f",
     },
+    new renodx::utils::settings::Setting{
+        .key = "mountain_morning", .binding = &shader_injection.mountain_morning,
+        .default_value = 0.0f, .label = "Mountain Morning (inspired)", .section = "Atmosphere",
+        .tooltip = "Original cool mountain grade inspired by Rivals; 0 preserves the existing grade, 1 blends fully.",
+        .min = 0.0f, .max = 1.0f, .format = "%.2f",
+    },
     // Extra //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
         .key = "motionblur_amount",

@@ -58,6 +58,6 @@ jobs:
           Copy-Item $addon.FullName dist/TheRunEnhanced.addon32
       - uses: actions/upload-artifact@v4
         with:
-          name: TheRunEnhanced-VMB2-experimental-x86
+          name: TheRunEnhanced-Mountain-Morning-EXP-x86
           path: dist/TheRunEnhanced.addon32
           if-no-files-found: error
