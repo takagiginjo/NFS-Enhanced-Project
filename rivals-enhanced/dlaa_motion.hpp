@@ -51,7 +51,7 @@ Texture2D<float2> motionTex:register(t2);
 Texture2D<float> resolveDepth:register(t3);
 RWTexture2D<float4> result:register(u0);
 SamplerState linearClamp:register(s0);
-cbuffer Resolve:register(b0){float2 jitter;uint2 size;float feedback;uint reset;float carJitter;float carClamp;uint enhanced;uint reverseZ;float edgeAA;float rejectStrength;float compensation;float3 pad;};
+cbuffer Resolve:register(b0){float2 jitter;uint2 size;float feedback;uint reset;float carJitter;float carClamp;uint enhanced;uint reverseZ;float edgeAA;float rejectStrength;float compensation;float specular;float2 pad;};
 float maxChannel(float3 c){return max(c.r,max(c.g,c.b));}
 float luma(float3 c){return dot(max(c,0.0),float3(.2126,.7152,.0722));}
 int2 inside(int2 q){return clamp(q,int2(0,0),int2(size)-1);}
@@ -79,7 +79,22 @@ void taaCS(uint3 id:SV_DispatchThreadID){
   float high=max(lc,max(max(ll,lr),max(lt,lb))),low=min(lc,min(min(ll,lr),min(lt,lb)));
   float edge=smoothstep(.06,.30,(high-low)/max(high,.05));
   float2 axis=abs(ll-lr)>abs(lt-lb)?float2(1,0):float2(0,1);
-  float3 sides=.5*(currentColor.SampleLevel(linearClamp,currUV-axis*.5/dim,0).rgb+currentColor.SampleLevel(linearClamp,currUV+axis*.5/dim,0).rgb);
+  float radius=.5;
+  if(enhanced==2){
+   // Diagonal-aware gradient: smooth across the edge normal instead of forcing
+   // a horizontal/vertical choice on sloped vehicle silhouettes.
+   float lTL=luma(currentColor.Load(int3(inside(p+int2(-1,-1)),0)).rgb);
+   float lTR=luma(currentColor.Load(int3(inside(p+int2(1,-1)),0)).rgb);
+   float lBL=luma(currentColor.Load(int3(inside(p+int2(-1,1)),0)).rgb);
+   float lBR=luma(currentColor.Load(int3(inside(p+int2(1,1)),0)).rgb);
+   float2 g=float2(lTR+2*lr+lBR-lTL-2*ll-lBL,lBL+2*lb+lBR-lTL-2*lt-lTR);
+   if(dot(g,g)>1e-8)axis=normalize(g);
+   high=max(high,max(max(lTL,lTR),max(lBL,lBR)));
+   low=min(low,min(min(lTL,lTR),min(lBL,lBR)));
+   edge=smoothstep(.045,.25,(high-low)/max(high,.05));
+   radius=.65;
+  }
+  float3 sides=.5*(currentColor.SampleLevel(linearClamp,currUV-axis*radius/dim,0).rgb+currentColor.SampleLevel(linearClamp,currUV+axis*radius/dim,0).rgb);
   curr.rgb=lerp(curr.rgb,sides,edge*edgeAA);crossLo=min(crossLo,curr.rgb);crossHi=max(crossHi,curr.rgb);
   // Seven-position nearest-depth dilation derived from native SMAA T2x.
   // Select the corresponding resolved motion vector, not just another pixel's depth.
@@ -101,14 +116,21 @@ void taaCS(uint3 id:SV_DispatchThreadID){
   float3 c=currentColor.Load(int3(clamp(p+int2(x,y),int2(0,0),int2(size)-1),0)).rgb;
   lo=min(lo,c);hi=max(hi,c);
  }
- float3 h=historyColor.SampleLevel(linearClamp,prev,0).rgb;
+ float4 hist=historyColor.SampleLevel(linearClamp,prev,0);float3 h=hist.rgb;
  float blend=lerp(feedback,min(feedback,.55),smoothstep(.5,24.,length(mv)));
  if(enhanced){
   // Use exact history texel at very low motion, avoiding repeated bilinear softness.
-  if(length(mv)<.08)h=historyColor.Load(int3(id.xy,0)).rgb;
+  if(length(mv)<.08){hist=historyColor.Load(int3(id.xy,0));h=hist.rgb;}
   else {float2 f=frac(prev*dim-.5);float blur=dot(f,1.0-f);h+=lap*(compensation*blur);}
   // Native SMAA uses a cross hull and relative + absolute gates. Preserve HDR range.
-  lo=crossLo;hi=crossHi;
+  if(enhanced==2){
+   // Allow diagonal coverage, but constrain the wider hull so unrelated corner
+   // highlights do not authorize long-lived history outside the cross.
+   float3 allowance=.25*(crossHi-crossLo);
+   lo=max(lo,crossLo-allowance);hi=min(hi,crossHi+allowance);
+   // Refuse history crossing the scene's protected-content alpha boundary.
+   blend*=1.0-smoothstep(.08,.25,abs(hist.a-curr.a));
+  }else{lo=crossLo;hi=crossHi;}
   float3 expand=(hi-lo)*max(0.0,carClamp)*car;
   float3 clipped=clamp(h,lo-expand,hi+expand);
   float excess=maxChannel(abs(h-clipped)),span=maxChannel(hi-lo);
@@ -117,6 +139,13 @@ void taaCS(uint3 id:SV_DispatchThreadID){
   blend*=1.0-rejectStrength*rel*absolute;h=clipped;
  }else{
   float3 expand=(hi-lo)*max(0.0,carClamp)*car;h=clamp(h,lo-expand,hi+expand);
+ }
+ if(enhanced==2){
+  // Luminance-weighted accumulation in HDR: bright transient history has
+  // lower influence, with zero strength exactly restoring regular blending.
+  float wc=1.0/(1.0+specular*luma(curr.rgb));
+  float wh=1.0/(1.0+specular*luma(h));
+  blend=(blend*wh)/max((1.0-blend)*wc+blend*wh,1e-6);
  }
  result[id.xy]=float4(lerp(curr.rgb,h,blend),curr.a);
 }
