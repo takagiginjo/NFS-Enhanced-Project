@@ -81,7 +81,8 @@ struct HybridDlaaFrame {
  float jitterX,jitterY,reproj[16];
 };
 static_assert(sizeof(HybridDlaaFrame)==92);
-bool nativeMV=true, jitterEnabled=false;
+bool nativeMV=true, jitterEnabled=true;
+unsigned jitterTrace=24;
 float jitterStrength=1.f;
 bool bridgeRequested=false;
 unsigned long long nativeEvaluations=0;
@@ -158,6 +159,7 @@ struct AaLab {
  auto rc=NGX_D3D11_EVALUATE_DLSS_EXT(ctx,h,p,&e);if(NVSDK_NGX_FAILED(rc))return fail("evaluate",rc);
  if(!aaFrames)reshade::log::message(reshade::log::level::info,"Hybrid: first NGX DLAA evaluation succeeded");
  if(useNative){
+   if(jitterTrace){--jitterTrace;char trace[256];sprintf_s(trace,"[DLAA026] eval=%llu enabled=%d amplitude=%.3f raster=(%.5f,%.5f) NGX=(%.5f,%.5f)",nativeEvaluations,int(jitterEnabled),jitterStrength,frame->jitterX,frame->jitterY,e.InJitterOffsetX,e.InJitterOffsetY);reshade::log::message(reshade::log::level::info,trace);}
    if(!nativeEvaluations){char msg[256];sprintf_s(msg,"[DLAA] native FP32 camera motion, %ux%u, reverseZ=%d raster jitter %.4f %.4f",W,H,int(reverse),frame->jitterX,frame->jitterY);reshade::log::message(reshade::log::level::info,msg);}
    ++nativeEvaluations;lastFrame=frame->frame;lastJitterX=frame->jitterX;lastJitterY=frame->jitterY;
    strcpy_s(aaMsg,"DLAA / native camera reprojection");
@@ -629,15 +631,16 @@ void updateAtmosphere(){
 }
 void overlay(effect_runtime*){
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.25 EXP");
+    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.26 EXP");
 
     if(ImGui::CollapsingHeader("DLAA",ImGuiTreeNodeFlags_DefaultOpen)){
         if(ImGui::Checkbox("Enable DLAA",&tryAA)){resetAA=true;updateBridge(false);}
         ImGui::Text("%s | Evaluations: %llu",aaMsg,aaFrames);
-        if(ImGui::Checkbox("Native camera motion (FP32)",&nativeMV)){resetAA=true;jitterEnabled=false;updateBridge(false);}
+        if(ImGui::Checkbox("Native camera motion (FP32)",&nativeMV)){resetAA=true;jitterTrace=24;updateBridge(false);}
         if(nativeMV){
             if(ImGui::Checkbox("8-phase projection jitter (EXP)",&jitterEnabled))resetAA=true;
             if(jitterEnabled&&ImGui::SliderFloat("Jitter amplitude",&jitterStrength,.1f,1.f))resetAA=true;
+            if(ImGui::Button("Trace 24 jitter frames"))jitterTrace=24;
             ImGui::Text("Native frames: %llu | jitter: %.3f, %.3f px",nativeEvaluations,lastJitterX,lastJitterY);
         }
         if(ImGui::TreeNode("DLAA advanced / diagnostics")){
@@ -787,7 +790,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_mo
     reshade::register_event<Event::draw_indexed>(draw_indexed);
     reshade::register_event<Event::reshade_present>(present);
     reshade::register_overlay("NFS Rivals Enhanced",overlay);
-    log("[Rivals] Enhanced Hybrid 0.25 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
+    log("[Rivals] Enhanced Hybrid 0.26 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
