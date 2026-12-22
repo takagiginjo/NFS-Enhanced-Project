@@ -497,11 +497,14 @@ bool ComputeReprojectionMatrixFromViewsSeh(
         const uint8_t readOnlyDepth = *reinterpret_cast<const uint8_t*>(wrsAddr + kOffWrsReadOnlyDepthEnable);
         depthTex = *reinterpret_cast<void* const*>(
             wrViewAddr + (readOnlyDepth ? kOffViewDepthTexReadOnly : kOffViewDepthTexFallback));
-        if (!ru::seh::IsPlausibleUserPtr(reinterpret_cast<uintptr_t>(depthTex))) {
+        // Hybrid validates the actual D3D11 depth SRV at the addon draw, not this
+        // SMAA-specific depth wrapper which can be absent in other AA modes.
+        if (!hybridCapture && !ru::seh::IsPlausibleUserPtr(reinterpret_cast<uintptr_t>(depthTex))) {
             return false;
         }
 
         const uint32_t rawViewIndex = *reinterpret_cast<const uint32_t*>(wrViewAddr + kOffViewIndex);
+        if(hybridCapture && rawViewIndex!=0U)return false;
         viewIndex  = (rawViewIndex < kMaxViewContinuitySlots) ? rawViewIndex : 0U;
         width      = *reinterpret_cast<const uint32_t*>(wrViewAddr + kOffViewInternalWidth);
         height     = *reinterpret_cast<const uint32_t*>(wrViewAddr + kOffViewInternalHeight);
@@ -528,6 +531,10 @@ bool ComputeReprojectionMatrixFromViewsSeh(
             }
         }
 
+        // Without a verified refresh function, use only already-clean cached
+        // projections; never call an unverified address or accept stale matrices.
+        if(hybridCapture && ((*reinterpret_cast<const uint8_t*>(currViewAddr+kOffRenderViewDirtyFlags) |
+             *reinterpret_cast<const uint8_t*>(prevViewAddr+kOffRenderViewDirtyFlags)) & 1u))return false;
         currProjType = *reinterpret_cast<const uint32_t*>(currViewAddr + kOffRenderViewProjType);
         prevProjType = *reinterpret_cast<const uint32_t*>(prevViewAddr + kOffRenderViewProjType);
 
@@ -1225,7 +1232,7 @@ void __fastcall Hooked_DrawSmaaTemporalReprojection(
 
 bool CaptureHybridDlaaFrame(uintptr_t view, uintptr_t renderer, HybridDlaaFrame& out) noexcept {
     PendingT2xFrame f{};
-    if (!g_canCallUpdateMatrices || !ComputeReprojectionMatrixFromViewsSeh(view, renderer, f, true) || f.viewIndex != 0u)
+    if (!ComputeReprojectionMatrixFromViewsSeh(view, renderer, f, true) || f.viewIndex != 0u)
         return false;
     float x=0, y=0;
     if (!ru::seh::SafeReadF32(view+kOffViewCurrRenderView+kOffRenderViewJitterOffset,x) ||
@@ -1439,3 +1446,4 @@ void ShutdownSmaaT2xFix() {
 }
 
 } // namespace ru::display
+

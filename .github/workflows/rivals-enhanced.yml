@@ -38,7 +38,7 @@ jobs:
         run: .\build-rivals-enhanced\Release\shader_check.exe unleashed/src/display/Tonemapper.cpp
       - uses: actions/upload-artifact@v4
         with:
-          name: Rivals-Hybrid-035-TAA-Execution-Probe-EXP-ASI
+          name: Rivals-Hybrid-036-TAA-Capture-Fallback-EXP-ASI
           path: |
             build-rivals-enhanced/Release/*.addon64
             build-ru/**/dinput8.dll
@@ -50,3 +50,4 @@ jobs:
           if-no-files-found: error
 
 # v0.3 validation
+

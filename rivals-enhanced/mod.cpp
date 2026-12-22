@@ -82,7 +82,8 @@ struct HybridDlaaFrame {
 };
 static_assert(sizeof(HybridDlaaFrame)==92);
 bool nativeMV=true, jitterEnabled=true;
-bool smaaCoexist=true,taaProofTint=false;
+bool smaaCoexist=true,taaProofTint=false,taaVelocityFallback=true;
+unsigned long long taaFallbackFrames=0;
 unsigned long long taaAttempts=0,taaPresentTicks=0;
 char lastTaaBlock[128]="";
 unsigned jitterTrace=24;
@@ -132,6 +133,7 @@ struct AaLab {
  ComPtr<ID3D11ComputeShader> cs,fpCS;
  ComPtr<ID3D11Buffer> fpCB;
  bool lastNative=false,depthReversed=false; UINT lastFrame=0;
+ unsigned long long lastTaaPresent=0;
  UINT w=0,y=0;
  void clear(){if(h)NVSDK_NGX_D3D11_ReleaseFeature(h);if(p)NVSDK_NGX_D3D11_DestroyParameters(p);*this=AaLab{};resetAA=true;}
  bool fail(const char* stage,unsigned rc=0){sprintf_s(aaMsg,"%s failed %08X",stage,rc);reshade::log::message(reshade::log::level::warning,aaMsg);tryAA=false;return false;}
@@ -142,8 +144,9 @@ struct AaLab {
  ComPtr<ID3D11Buffer> b;ctx->PSGetConstantBuffers(0,1,&b);if(!b)return fail("b0");
  const bool useNative=frame&&frame->width==W&&frame->height==H;
  const bool reverse=useNative?frame->reversedZ!=0:inverted;
- if(taa&&(!useNative||!depthView||!sceneView)){strcpy_s(aaMsg,"TAA waiting for native camera/depth");resetAA=true;return false;}
- if(bridgeRequested&&(jitterEnabled||smaaCoexist)&&nativeEvaluations>0&&!useNative){strcpy_s(aaMsg,"Jitter enabled but native frame unavailable");resetAA=true;return false;}
+ const bool fallbackTaa=taa&&!useNative&&smaaCoexist&&taaVelocityFallback;
+ if(taa&&((!useNative&&!fallbackTaa)||!depthView||!sceneView||!vel)){strcpy_s(aaMsg,"TAA waiting for validated camera/velocity/depth");resetAA=true;return false;}
+ if(!taa&&bridgeRequested&&(jitterEnabled||smaaCoexist)&&nativeEvaluations>0&&!useNative){strcpy_s(aaMsg,"Jitter enabled but native frame unavailable");resetAA=true;return false;}
  if(state&&(reverse!=depthReversed||lastTaa!=taa||owner.Get()!=base.Get()))clear();
  if(!state||w!=W||y!=H){clear();w=W;y=H;owner=base;lastTaa=taa;depthReversed=reverse;
  ComPtr<ID3D11Device1>d;if(FAILED(base.As(&d))||FAILED(ctx->QueryInterface(IID_PPV_ARGS(c.GetAddressOf()))))return fail("D3D11.1");
@@ -168,17 +171,21 @@ struct AaLab {
  }else{auto rc=NVSDK_NGX_D3D11_GetCapabilityParameters(&p);if(NVSDK_NGX_FAILED(rc)||!p)return fail("params",rc);}
  }
  UINT firstCB=0,numCB=0;ComPtr<ID3D11Buffer> capturedCB;c->PSGetConstantBuffers1(0,1,capturedCB.GetAddressOf(),&firstCB,&numCB);
+ D3D11_BUFFER_DESC gameCB{};b->GetDesc(&gameCB);
+ if(gameCB.ByteWidth<112u || (numCB && (numCB<7u || (uint64_t(firstCB)+7u)*16u>gameCB.ByteWidth)))return fail("velocity b0 range");
  ComPtr<ID3DDeviceContextState> old;c->SwapDeviceContextState(state.Get(),&old);
  struct Restore{ID3D11DeviceContext1* c;ID3DDeviceContextState* s;~Restore(){c->ClearState();ComPtr<ID3DDeviceContextState> discarded;c->SwapDeviceContextState(s,discarded.GetAddressOf());}} restore{c.Get(),old.Get()};
  if(!taa&&!h){NVSDK_NGX_DLSS_Create_Params a{};a.Feature.InWidth=W;a.Feature.InTargetWidth=W;a.Feature.InHeight=H;a.Feature.InTargetHeight=H;a.Feature.InPerfQualityValue=NVSDK_NGX_PerfQuality_Value_DLAA;a.InFeatureCreateFlags=NVSDK_NGX_DLSS_Feature_Flags_IsHDR|NVSDK_NGX_DLSS_Feature_Flags_MVLowRes|(reverse?NVSDK_NGX_DLSS_Feature_Flags_DepthInverted:0);depthReversed=reverse;
  auto rc=NGX_D3D11_CREATE_DLSS_EXT(ctx,&h,p,&a);if(NVSDK_NGX_FAILED(rc)||!h)return fail("create",rc);}
- if(useNative){
+ if(useNative||fallbackTaa){
     struct Params {float m[16],jitter[2]; UINT width,height; float vehicleStrength; UINT velocitySource; float nativeScale,pad;} params{};
     static_assert(sizeof(Params)==96);
-    memcpy(params.m,frame->reproj,sizeof(params.m));params.jitter[0]=adjustMV027?frame->jitterX:0.f;params.jitter[1]=adjustMV027?frame->jitterY:0.f;params.width=W;params.height=H;params.vehicleStrength=vehicleHistoryStrength;params.velocitySource=UINT(velocitySource031);params.nativeScale=nativeScale031;
+    if(useNative){memcpy(params.m,frame->reproj,sizeof(params.m));params.jitter[0]=adjustMV027?frame->jitterX:0.f;params.jitter[1]=adjustMV027?frame->jitterY:0.f;}
+    params.width=W;params.height=H;params.vehicleStrength=vehicleHistoryStrength;params.velocitySource=fallbackTaa?2u:UINT(velocitySource031);params.nativeScale=nativeScale031;
     c->UpdateSubresource(fpCB.Get(),0,nullptr,&params,0,0);
     c->CSSetShader(fpCS.Get(),nullptr,0);c->CSSetConstantBuffers(0,1,fpCB.GetAddressOf());if(numCB)c->CSSetConstantBuffers1(1,1,b.GetAddressOf(),&firstCB,&numCB);else c->CSSetConstantBuffers(1,1,b.GetAddressOf());ID3D11ShaderResourceView* inputs[]={depthView,sceneView,vel};c->CSSetShaderResources(0,3,inputs);
-    if(!lastNative||frame->cameraCut||frame->frame!=lastFrame+1)resetAA=true;
+    if(useNative){if(!lastNative||frame->cameraCut||frame->frame!=lastFrame+1)resetAA=true;}
+    else if(lastNative||lastTaaPresent+1!=taaPresentTicks)resetAA=true;
  }else{
     c->CSSetShader(cs.Get(),nullptr,0);if(numCB)c->CSSetConstantBuffers1(0,1,b.GetAddressOf(),&firstCB,&numCB);else c->CSSetConstantBuffers(0,1,b.GetAddressOf());c->CSSetShaderResources(0,1,&vel);
     if(lastNative)resetAA=true;
@@ -187,11 +194,14 @@ struct AaLab {
  if(useNative && zeroMotion027){const float zeros[4]={};c->ClearUnorderedAccessViewFloat(u.Get(),zeros);}
  if(taa){
   struct TaaParams{float jitter[2];UINT width,height;float feedback;UINT reset;float carJitter,carClamp;UINT enhanced,reverseZ;float edgeAA,rejectStrength;float compensation,specular,pad[2];} params{};static_assert(sizeof(TaaParams)==64);
-  float sign=taaInvertJitter?-1.f:1.f;params.jitter[0]=sign*frame->jitterX;params.jitter[1]=sign*frame->jitterY;params.width=W;params.height=H;params.feedback=taaFeedback;params.reset=resetAA?1u:0u;params.carJitter=taaCarJitter;params.carClamp=taaCarClamp;params.enhanced=UINT(taaResolveMode);params.reverseZ=reverse?1u:0u;params.edgeAA=taaEdgeAA;params.rejectStrength=taaReject;params.compensation=taaCompensation;params.specular=taaSpecular;
+  float sign=taaInvertJitter?-1.f:1.f;params.jitter[0]=useNative?sign*frame->jitterX:0.f;params.jitter[1]=useNative?sign*frame->jitterY:0.f;params.width=W;params.height=H;params.feedback=fallbackTaa?std::min(taaFeedback,.65f):taaFeedback;params.reset=resetAA?1u:0u;params.carJitter=taaCarJitter;params.carClamp=taaCarClamp;params.enhanced=fallbackTaa?0u:UINT(taaResolveMode);params.reverseZ=reverse?1u:0u;params.edgeAA=taaEdgeAA;params.rejectStrength=taaReject;params.compensation=taaCompensation;params.specular=taaSpecular;
   c->UpdateSubresource(taaCB.Get(),0,nullptr,&params,0,0);ID3D11ShaderResourceView* inputs[]={sceneView,historyView.Get(),mvView.Get(),depthView};
   c->CSSetShader(taaCS.Get(),nullptr,0);c->CSSetShaderResources(0,4,inputs);c->CSSetUnorderedAccessViews(0,1,outUav.GetAddressOf(),nullptr);c->CSSetConstantBuffers(0,1,taaCB.GetAddressOf());c->CSSetSamplers(0,1,taaSampler.GetAddressOf());c->Dispatch((W+7)/8,(H+7)/8,1);c->ClearState();c->CopyResource(history.Get(),out.Get());
-  if(jitterTrace||aaFrames%300==0){if(jitterTrace)--jitterTrace;char msg[320];sprintf_s(msg,"[TAA035] eval=%llu reset=%u frame=%u feedback=%.2f jitter=(%.5f,%.5f) source=%d scale=%.2f carJitter=%.2f clamp=%.2f resolve=%u edge=%.2f reject=%.2f detail=%.2f spec=%.2f smaa=%d",aaFrames+1,params.reset,frame->frame,taaFeedback,params.jitter[0],params.jitter[1],velocitySource031,nativeScale031,taaCarJitter,taaCarClamp,params.enhanced,taaEdgeAA,taaReject,taaCompensation,taaSpecular,int(smaaCoexist));reshade::log::message(reshade::log::level::info,msg);}
-  ++nativeEvaluations;++aaFrames;lastFrame=frame->frame;lastJitterX=frame->jitterX;lastJitterY=frame->jitterY;lastNative=true;resetAA=false;strcpy_s(aaMsg,"TAA / native camera reprojection");return true;
+  if(jitterTrace||aaFrames%300==0){if(jitterTrace)--jitterTrace;char msg[320];sprintf_s(msg,"[TAA036] eval=%llu reset=%u frame=%u feedback=%.2f jitter=(%.5f,%.5f) source=%d scale=%.2f carJitter=%.2f clamp=%.2f resolve=%u edge=%.2f reject=%.2f detail=%.2f spec=%.2f smaa=%d",aaFrames+1,params.reset,useNative?frame->frame:0u,params.feedback,params.jitter[0],params.jitter[1],fallbackTaa?2:velocitySource031,nativeScale031,taaCarJitter,taaCarClamp,params.enhanced,taaEdgeAA,taaReject,taaCompensation,taaSpecular,int(smaaCoexist));reshade::log::message(reshade::log::level::info,msg);}
+  ++aaFrames;lastTaaPresent=taaPresentTicks;lastNative=useNative;resetAA=false;
+  if(useNative){++nativeEvaluations;lastFrame=frame->frame;lastJitterX=frame->jitterX;lastJitterY=frame->jitterY;strcpy_s(aaMsg,"TAA / native camera reprojection");}
+  else{++taaFallbackFrames;lastFrame=0;lastJitterX=lastJitterY=0;strcpy_s(aaMsg,"TAA / RG8 velocity fallback (jitter unknown)");if(taaFallbackFrames==1)reshade::log::message(reshade::log::level::info,"[TAA036] first fallback resolve: native velocity only, no camera matrices or assumed jitter");}
+  return true;
  }
  NVSDK_NGX_D3D11_DLSS_Eval_Params e{};e.Feature.pInColor=rgb;e.Feature.pInOutput=out.Get();e.pInDepth=z;e.pInMotionVectors=mv.Get();e.InMVScaleX=e.InMVScaleY=useNative?1.f:aaScale;
  // Sampling offset is opposite the raster point displacement.
@@ -280,14 +290,14 @@ void bind_pipeline(command_list *cmd,pipeline_stage stages,pipeline p){
     auto it=known.find(p.handle);if(it!=known.end())bound[cmd]=it->second;else bound.erase(cmd);
 }
 void destroy_cmd(command_list *cmd){std::lock_guard<std::recursive_mutex> lock(mutex);captured.erase(cmd);bound.erase(cmd);}
-void destroy_device(device *dev){std::lock_guard<std::recursive_mutex> lock(mutex);if(aaLab.owner.Get()==(void*)dev->get_native()){updateBridge(false);aaLab.clear();aaFrames=nativeEvaluations=0;}if(ngxDevice && (void*)dev->get_native()==ngxDevice){updateBridge(false);aaLab.clear();NVSDK_NGX_D3D11_Shutdown1(ngxDevice);ngxDevice=nullptr;ngxRequest=true;aaFrames=nativeEvaluations=0;}resources.erase(dev);captured.clear();}
+void destroy_device(device *dev){std::lock_guard<std::recursive_mutex> lock(mutex);if(aaLab.owner.Get()==(void*)dev->get_native()){updateBridge(false);aaLab.clear();aaFrames=nativeEvaluations=taaFallbackFrames=0;}if(ngxDevice && (void*)dev->get_native()==ngxDevice){updateBridge(false);aaLab.clear();NVSDK_NGX_D3D11_Shutdown1(ngxDevice);ngxDevice=nullptr;ngxRequest=true;aaFrames=nativeEvaluations=taaFallbackFrames=0;}resources.erase(dev);captured.clear();}
 void updateAtmosphere();
 void present(effect_runtime *rt){
     if(rt->get_device()->get_api()!=device_api::d3d11)return;
     std::lock_guard<std::recursive_mutex> lock(mutex);captured.clear();
     updateBridge(tryAA&&(temporalMethod==1||ngxDevice)&&(mode==vector_blur||mode==off)&&!previewInput&&(temporalMethod==1||aaFrames>0));
     if(temporalMethod==1&&(++taaPresentTicks==1||taaPresentTicks%300==0)){
-      char msg[256];sprintf_s(msg,"[TAA035 heartbeat] enabled=%d coexist=%d bridge=%d presents=%llu attempts=%llu eval=%llu status=%s",int(tryAA),int(smaaCoexist),int(bridgeRequested),taaPresentTicks,taaAttempts,aaFrames,aaMsg);log(msg);
+      char msg[256];sprintf_s(msg,"[TAA036 heartbeat] enabled=%d coexist=%d bridge=%d presents=%llu attempts=%llu eval=%llu status=%s",int(tryAA),int(smaaCoexist),int(bridgeRequested),taaPresentTicks,taaAttempts,aaFrames,aaMsg);log(msg);
     }
     updateAtmosphere();
     auto serial=proxyFn<unsigned long long(*)()>("RivalsHybridGradeSerial");
@@ -500,20 +510,21 @@ template<class F> bool draw_impl(command_list *cmd,uint32_t count,uint32_t insta
         if(tryAA && ngxDevice && !ngxDepth) strcpy_s(aaMsg,"NGX: missing or incompatible depth SRV");
         HybridDlaaFrame frame{};
         auto getFrame=proxyFn<FrameFn>("RivalsHybridDlaaFrame");
-        bool liveFrame=nativeMV&&getFrame&&getFrame(&frame);
-        strcpy_s(motionStatus,liveFrame?(smaaCoexist?"Passive SMAA T2x camera matrices received":"Native camera matrices received"):getFrame?(smaaCoexist?"Awaiting native SMAA T2x view (game AA must be SMAA T2x)":"Native camera bridge awaiting eligible view (native AA must be Off)"):"Native camera bridge proxy not detected");
-        bool usedAA=false;
         const bool eligible=tryAA&&(temporalMethod==1||ngxDevice)&&ctx->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE&&ngxDepth&&(mode==vector_blur||mode==off)&&!previewInput;
+        bool liveFrame=eligible&&nativeMV&&getFrame&&getFrame(&frame);
+        strcpy_s(motionStatus,liveFrame?(smaaCoexist?"Passive SMAA T2x camera matrices received":"Native camera matrices received"):getFrame?(smaaCoexist?"Awaiting passive main-view camera matrices":"Native camera bridge awaiting eligible view (native AA must be Off)"):"Native camera bridge proxy not detected");
+        bool usedAA=false;
         if(temporalMethod==1){
           ++taaAttempts;
           if(!tryAA)strcpy_s(aaMsg,"TAA disabled");
           else if(!ngxDepth)strcpy_s(aaMsg,"TAA blocked: depth invalid");
           else if(!eligible)strcpy_s(aaMsg,"TAA blocked: motion blur/debug mode");
+          else if(!liveFrame && smaaCoexist && taaVelocityFallback)usedAA=aaLab.run(ctx,cr.Get(),dr.Get(),cap.depth.Get(),velocity.Get(),color.Get(),cd.Width,cd.Height,nullptr);
           else if(!liveFrame)strcpy_s(aaMsg,!nativeMV?"TAA blocked: native camera disabled":!getFrame?"TAA blocked: bridge export missing":"TAA blocked: no native frame");
           else if(frame.width!=cd.Width||frame.height!=cd.Height)sprintf_s(aaMsg,"TAA blocked: frame %ux%u vs scene %ux%u",frame.width,frame.height,cd.Width,cd.Height);
           else usedAA=aaLab.run(ctx,cr.Get(),dr.Get(),cap.depth.Get(),velocity.Get(),color.Get(),cd.Width,cd.Height,&frame);
           if(!usedAA&&(strcmp(lastTaaBlock,aaMsg)!=0||taaAttempts%300==0)){
-            strcpy_s(lastTaaBlock,aaMsg);char msg[320];sprintf_s(msg,"[TAA035 blocked] attempt=%llu eval=%llu request=%d export=%d native=%d coexist=%d depth=%d frame=%ux%u scene=%ux%u reason=%s",taaAttempts,aaFrames,int(bridgeRequested),int(getFrame!=nullptr),int(liveFrame),int(smaaCoexist),int(ngxDepth),frame.width,frame.height,cd.Width,cd.Height,aaMsg);log(msg);
+            strcpy_s(lastTaaBlock,aaMsg);char msg[320];sprintf_s(msg,"[TAA036 blocked] attempt=%llu eval=%llu request=%d export=%d native=%d coexist=%d depth=%d frame=%ux%u scene=%ux%u reason=%s",taaAttempts,aaFrames,int(bridgeRequested),int(getFrame!=nullptr),int(liveFrame),int(smaaCoexist),int(ngxDepth),frame.width,frame.height,cd.Width,cd.Height,aaMsg);log(msg);
           }else if(usedAA)lastTaaBlock[0]=0;
         }else if(eligible)usedAA=aaLab.run(ctx,cr.Get(),dr.Get(),cap.depth.Get(),velocity.Get(),color.Get(),cd.Width,cd.Height,liveFrame?&frame:nullptr);
         if(usedAA){ctx->PSSetShaderResources(1,1,aaLab.view.GetAddressOf());ctx->PSSetShaderResources(5,1,color.GetAddressOf());controls.temporal[0]=1.f;controls.temporal[3]=temporalMethod==1?(taaProofTint?5.f:0.f):float(dlaaOutputMode);}else resetAA=true;
@@ -687,16 +698,16 @@ void updateAtmosphere(){
 }
 void overlay(effect_runtime*){
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.35 EXP");
+    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.36 EXP");
 
     if(ImGui::CollapsingHeader("Temporal antialiasing",ImGuiTreeNodeFlags_DefaultOpen)){
-        if(ImGui::Combo("AA method",&temporalMethod,"DLAA (NGX)\0TAA (experimental)\0")){updateBridge(false);aaLab.clear();tryAA=true;aaFrames=nativeEvaluations=0;jitterTrace=24;taaAttempts=taaPresentTicks=0;lastTaaBlock[0]=0;reshade::set_config_value(nullptr,section,"TemporalMethod035",temporalMethod);if(temporalMethod==0&&!ngxDevice)ngxRequest=true;}
-        if(temporalMethod==1){ImGui::TextUnformatted(smaaCoexist?"TAA requires native camera motion and game SMAA T2x.":"TAA requires native camera motion and game AA Off.");if(ImGui::Combo("TAA resolve",&taaResolveMode,"Classic 0.31\0SMAA-inspired enhanced\0SMAA coexist quality 0.34\0")){resetAA=true;jitterTrace=24;}if(taaResolveMode){bool changed=false;changed|=ImGui::SliderFloat("Spatial edge AA",&taaEdgeAA,0.f,1.f,"%.2f");changed|=ImGui::SliderFloat("Dual-gated history rejection",&taaReject,0.f,1.f,"%.2f");changed|=ImGui::SliderFloat("History detail compensation",&taaCompensation,0.f,.5f,"%.2f");if(taaResolveMode==2)changed|=ImGui::SliderFloat("Specular temporal stability",&taaSpecular,0.f,1.f,"%.2f");if(changed){resetAA=true;jitterTrace=24;}}if(ImGui::SliderFloat("TAA history weight",&taaFeedback,.50f,.97f,"%.2f"))resetAA=true;if(ImGui::Checkbox("Invert TAA sampling jitter",&taaInvertJitter))resetAA=true;if(ImGui::SliderFloat("Car sampling jitter",&taaCarJitter,-1.f,1.f,"%.2f")){resetAA=true;jitterTrace=24;}if(ImGui::SliderFloat("Car history clamp relaxation",&taaCarClamp,0.f,.5f,"%.2f")){resetAA=true;jitterTrace=24;}}
+        if(ImGui::Combo("AA method",&temporalMethod,"DLAA (NGX)\0TAA (experimental)\0")){updateBridge(false);aaLab.clear();tryAA=true;aaFrames=nativeEvaluations=0;jitterTrace=24;taaFallbackFrames=taaAttempts=taaPresentTicks=0;lastTaaBlock[0]=0;reshade::set_config_value(nullptr,section,"TemporalMethod035",temporalMethod);if(temporalMethod==0&&!ngxDevice)ngxRequest=true;}
+        if(temporalMethod==1){ImGui::TextUnformatted(smaaCoexist?"Passive TAA: camera matrices preferred; native velocity fallback optional.":"TAA requires native camera motion and game AA Off.");if(ImGui::Combo("TAA resolve",&taaResolveMode,"Classic 0.31\0SMAA-inspired enhanced\0SMAA coexist quality 0.34\0")){resetAA=true;jitterTrace=24;}if(taaResolveMode){bool changed=false;changed|=ImGui::SliderFloat("Spatial edge AA",&taaEdgeAA,0.f,1.f,"%.2f");changed|=ImGui::SliderFloat("Dual-gated history rejection",&taaReject,0.f,1.f,"%.2f");changed|=ImGui::SliderFloat("History detail compensation",&taaCompensation,0.f,.5f,"%.2f");if(taaResolveMode==2)changed|=ImGui::SliderFloat("Specular temporal stability",&taaSpecular,0.f,1.f,"%.2f");if(changed){resetAA=true;jitterTrace=24;}}if(ImGui::SliderFloat("TAA history weight",&taaFeedback,.50f,.97f,"%.2f"))resetAA=true;if(ImGui::Checkbox("Invert TAA sampling jitter",&taaInvertJitter))resetAA=true;if(ImGui::SliderFloat("Car sampling jitter",&taaCarJitter,-1.f,1.f,"%.2f")){resetAA=true;jitterTrace=24;}if(ImGui::SliderFloat("Car history clamp relaxation",&taaCarClamp,0.f,.5f,"%.2f")){resetAA=true;jitterTrace=24;}}
         if(ImGui::Checkbox("Enable temporal AA",&tryAA)){resetAA=true;updateBridge(false);reshade::set_config_value(nullptr,section,"TemporalEnabled035",tryAA);}
-        if(temporalMethod==1){ImGui::Checkbox("TAA proof tint (green when executed)",&taaProofTint);ImGui::Text("TAA attempts: %llu | resolved: %llu",taaAttempts,aaFrames);ImGui::TextUnformatted(motionStatus);}
+        if(temporalMethod==1){ImGui::Checkbox("TAA proof tint (green when executed)",&taaProofTint);if(ImGui::Checkbox("Allow native velocity fallback (EXP)",&taaVelocityFallback)){aaLab.clear();resetAA=true;}ImGui::Text("TAA attempts: %llu | resolved: %llu",taaAttempts,aaFrames);ImGui::Text("Matrix resolves: %llu | RG8 fallback: %llu",nativeEvaluations,taaFallbackFrames);ImGui::TextUnformatted(motionStatus);}
         ImGui::Text("%s | Evaluations: %llu",aaMsg,aaFrames);
         if(ImGui::Checkbox("Native camera motion (FP32)",&nativeMV)){resetAA=true;jitterTrace=24;updateBridge(false);reshade::set_config_value(nullptr,section,"TemporalNative035",nativeMV);}
-        if(ImGui::Checkbox("Native SMAA T2x coexist (passive jitter)",&smaaCoexist)){updateBridge(false);aaLab.clear();resetAA=true;aaFrames=nativeEvaluations=taaAttempts=taaPresentTicks=0;jitterTrace=24;reshade::set_config_value(nullptr,section,"TemporalCoexist035",smaaCoexist);}
+        if(ImGui::Checkbox("Native SMAA T2x coexist (passive jitter)",&smaaCoexist)){updateBridge(false);aaLab.clear();resetAA=true;aaFrames=nativeEvaluations=taaFallbackFrames=taaAttempts=taaPresentTicks=0;jitterTrace=24;reshade::set_config_value(nullptr,section,"TemporalCoexist035",smaaCoexist);}
         if(smaaCoexist)ImGui::TextUnformatted("Set game AA to SMAA T2x. Native jitter is read only; no custom jitter injection.");
         if(nativeMV){
             if(!smaaCoexist&&ImGui::Checkbox("8-phase projection jitter (EXP)",&jitterEnabled))resetAA=true;
@@ -866,7 +877,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_mo
     reshade::register_event<Event::draw_indexed>(draw_indexed);
     reshade::register_event<Event::reshade_present>(present);
     reshade::register_overlay("NFS Rivals Enhanced",overlay);
-    log("[Rivals] Enhanced Hybrid 0.35 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
+    log("[Rivals] Enhanced Hybrid 0.36 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
@@ -887,3 +898,4 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_
     captured.clear();resources.clear();bound.clear();known.clear();
     reshade::unregister_addon(addon,reshade_module);
 }
+

@@ -9,3 +9,7 @@ The opening page is now Lighting / Tonemapping / CA (select Motion Blur in Setti
 - DLAA: still pending valid unscaled motion, scene projection/jitter and object transforms. Use the separate v0.2 temporal probe; remove this addon first.
 
 Runtime behavior and appearance require the user's game test; the CI tests validate C++ build and both embedded HLSL shaders only. No original game bytecode distributed.
+
+
+## 0.36 capture / execution probe
+Install the matching addon and Unleashed proxy/ASI from this build (do not mix versions). Passive main-view camera capture no longer depends on SMAA mode 5 or the projection-write signatures. Clean cached matrices can be used without the SMAA hook; dirty matrices still require a verified refresh. With SMAA T2x coexist enabled and no valid camera frame, the optional (default on) RG8 native-velocity fallback uses the already-validated pre-HUD inputs, zero sampling offset (actual jitter unknown), classic clamping and feedback capped at 0.65. It is not equivalent to FP32 camera reprojection or known jitter; disable it to test the camera path alone. No new projection writes. Proof tint should be green if either path supplies a resolve; the matrix and RG8 counters explicitly distinguish them. Test in gameplay with native motion blur enabled, game SMAA T2x, 100% render scale. If both counters remain at zero, send ReShade.log and RivalsUnleashed.log. CI alone cannot verify game execution.

@@ -134,18 +134,19 @@ float RadicalInverse(uint32_t i,uint32_t base) noexcept {
     return r;
 }
 bool BeginHybridFrame(uintptr_t wr,float amount,JitterScope& saved) noexcept {
-    if (!g_dlaaVerified.load() || amount<0 || ru::photomode::IsPhotoModeActive()) return false;
+    if (amount<0 || ru::photomode::IsPhotoModeActive()) return false;
     __try {
         const uintptr_t settings=*reinterpret_cast<const uintptr_t*>(wr+kOffWrSettings);
         if (!ru::seh::IsPlausibleUserPtr(settings)) return false;
         const uint32_t aaMode=*reinterpret_cast<const uint32_t*>(settings+0x244);
         const bool passive=amount>1.f;
-        if ((passive?aaMode!=5u:aaMode!=0u) ||
-            *reinterpret_cast<const uint8_t*>(settings+kOffWrsRenderEnable)==0 ||
-            *reinterpret_cast<const uint32_t*>(wr+kOffWrViewCount)!=1u) return false;
-        // Passive capture validates the actual dimensions/jitter at the velocity hook,
-        // not before the game prepares its native SMAA view.
+        const uint32_t viewCount=*reinterpret_cast<const uint32_t*>(wr+kOffWrViewCount);
+        if (*reinterpret_cast<const uint8_t*>(settings+kOffWrsRenderEnable)==0 ||
+            viewCount==0 || viewCount>kMaxWorldRendererViews) return false;
+        // Passive mode is read-only and independent of the game's AA enum and
+        // projection-write signatures. The velocity hook validates the main view.
         if(passive)return true;
+        if(!g_dlaaVerified.load() || aaMode!=0u || viewCount!=1u)return false;
         const uintptr_t view=wr+kOffWrViews;
         if (*reinterpret_cast<const uint32_t*>(view+kOffViewIndex)!=0u ||
             !*reinterpret_cast<const uint8_t*>(view+kOffViewMotionBlurEnabled)) return false;
@@ -306,7 +307,7 @@ void __fastcall Hooked_WorldRendererDraw(void* self, void* arg2) {
         JitterScope saved{};
         const bool hybrid=BeginHybridFrame(reinterpret_cast<uintptr_t>(self),g_dlaaAmplitude.load(),saved);
         static std::atomic<unsigned> passiveAttempts{0};
-        if(g_dlaaAmplitude.load()>1.f){const unsigned i=++passiveAttempts;if(i==1||i%300==0)log::Info("Hybrid035 passive draw gate: attempt=%u accepted=%d",i,int(hybrid));}
+        if(g_dlaaAmplitude.load()>1.f){const unsigned i=++passiveAttempts;if(i==1||i%300==0)log::Info("Hybrid036 passive draw gate: attempt=%u accepted=%d",i,int(hybrid));}
         SetHybridCaptureThread(hybrid?GetCurrentThreadId():0);
         if(!hybrid&&!g_scenePassRequested.load()) TrySkipStaticMotionBlurAllViewsSeh(reinterpret_cast<uintptr_t>(self));
         g_worldRendererDrawHook->call<void>(self, arg2);
@@ -344,10 +345,13 @@ void OnCalcVelocityMotionBlurScale(SafetyHookContext& ctx) {
     ReleaseSRWLockShared(&g_dlaaLock);
     if(capture){
         HybridDlaaFrame f{};
-        const bool ok=CaptureHybridDlaaFrame(ctx.rsi,ctx.r15,f);
-        if(g_dlaaAmplitude.load()>1.f){static std::atomic<unsigned> attempts{0};const unsigned i=++attempts;if(i==1||i%300==0)log::Info("Hybrid035 velocity capture: attempt=%u accepted=%d frame=%u size=%ux%u jitter=(%.4f,%.4f)",i,int(ok),f.frame,f.width,f.height,f.jitterX,f.jitterY);}
+        // Only the first verified WorldRendererView may supply main-scene matrices.
+        // Do not let a secondary view overwrite an already captured main view.
+        const bool primary=ctx.rsi==ctx.r15+kOffWrViews;
+        const bool ok=primary&&CaptureHybridDlaaFrame(ctx.rsi,ctx.r15,f);
+        if(g_dlaaAmplitude.load()>1.f){static std::atomic<unsigned> attempts{0};const unsigned i=++attempts;if(i==1||i%300==0)log::Info("Hybrid036 velocity capture: attempt=%u accepted=%d frame=%u size=%ux%u jitter=(%.4f,%.4f)",i,int(ok),f.frame,f.width,f.height,f.jitterX,f.jitterY);}
         AcquireSRWLockExclusive(&g_dlaaLock);
-        g_dlaaFrame=f; g_dlaaValid=ok;
+        if(primary){g_dlaaFrame=f; g_dlaaValid=ok;}
         ReleaseSRWLockExclusive(&g_dlaaLock);
     }
     const float baseScale = ctx.xmm0.f32[0];
@@ -486,3 +490,4 @@ void ShutdownMotionBlurFix() {
 }
 
 } // namespace ru::display
+
