@@ -33,7 +33,8 @@ static void gui_overlay(H runtime){(void)runtime;if(!gui)return;
  gui_text("Temperature (0 = cool, 200 = warm)");changed=gui_slider("##hpr_temp",&temperature)||changed;
  gui_text("Shadow lift");changed=gui_slider("##hpr_shadows",&shadows)||changed;
  gui_text("Highlight gain");changed=gui_slider("##hpr_highlights",&highlights)||changed;
- if(gui_button("Reset color lab")){contrast=vibrancy=temperature=shadows=highlights=100;changed=true;}
+ gui_text("Mountain Morning (inspired)");changed=gui_slider_max("##hpr_mountain",&mountain_morning,100)||changed;
+ if(gui_button("Reset color lab")){contrast=vibrancy=temperature=shadows=highlights=100;mountain_morning=0;changed=true;}
  gui_section("Native motion blur");gui_text("Motion blur intensity (experimental)");
  changed=gui_slider("##hpr_mb",&mb)||changed;
  gui_section("Vector Motion Blur (experimental)");

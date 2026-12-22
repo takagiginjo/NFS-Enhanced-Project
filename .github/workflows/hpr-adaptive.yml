@@ -19,6 +19,6 @@ jobs:
         run: ./hpr-adaptive/Build.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: HPR-Edge-Lens
+          name: HPR-Mountain-Morning-EXP
           path: hpr-adaptive/HPREnhancedHunter.addon64
           if-no-files-found: error
