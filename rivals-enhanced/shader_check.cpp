@@ -17,7 +17,7 @@ bool check(const char *s,const char *entry,const char* target="ps_5_0"){
  return SUCCEEDED(hr);
 }
 int main(int argc,char** argv){
- bool ok=check(kShader,"mainPS")&&check(kToneShader,"gradePS")&&check(kDlaaMotion,"motionCS","cs_5_0");
+ bool ok=check(kShader,"mainPS")&&check(kToneShader,"gradePS")&&check(kDlaaMotion,"motionCS","cs_5_0")&&check(kTaaResolve,"taaCS","cs_5_0");
  if(argc>1){
    std::ifstream in(argv[1],std::ios::binary);
    std::string cpp((std::istreambuf_iterator<char>(in)),{});

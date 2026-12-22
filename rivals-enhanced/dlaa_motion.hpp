@@ -32,3 +32,33 @@ void motionCS(uint3 id:SV_DispatchThreadID) {
     motion[id.xy]=mv;
 }
 )HLSL";
+
+inline constexpr char kTaaResolve[]=R"HLSL(
+Texture2D<float4> currentColor:register(t0);
+Texture2D<float4> historyColor:register(t1);
+Texture2D<float2> motionTex:register(t2);
+RWTexture2D<float4> result:register(u0);
+SamplerState linearClamp:register(s0);
+cbuffer Resolve:register(b0){float2 jitter;uint2 size;float feedback;uint reset;float2 pad;};
+[numthreads(8,8,1)]
+void taaCS(uint3 id:SV_DispatchThreadID){
+ if(any(id.xy>=size))return;
+ float2 dim=float2(size),uv=(float2(id.xy)+.5)/dim;
+ float2 currUV=uv+jitter/dim;
+ float4 curr=currentColor.SampleLevel(linearClamp,currUV,0);
+ if(reset){result[id.xy]=curr;return;}
+ int2 p=clamp(int2(currUV*dim),int2(0,0),int2(size)-1);
+ float2 mv=motionTex.Load(int3(p,0));
+ float2 prev=uv+mv/dim;
+ if(any(prev<.5/dim)||any(prev>1-.5/dim)||any(isnan(prev))||any(isinf(prev))){result[id.xy]=curr;return;}
+ float3 lo=curr.rgb,hi=curr.rgb;
+ [unroll] for(int y=-1;y<=1;y++) [unroll] for(int x=-1;x<=1;x++){
+  float3 c=currentColor.Load(int3(clamp(p+int2(x,y),int2(0,0),int2(size)-1),0)).rgb;
+  lo=min(lo,c);hi=max(hi,c);
+ }
+ float3 h=historyColor.SampleLevel(linearClamp,prev,0).rgb;
+ h=clamp(h,lo,hi);
+ float blend=lerp(feedback,min(feedback,.55),smoothstep(.5,24.,length(mv)));
+ result[id.xy]=float4(lerp(curr.rgb,h,blend),curr.a);
+}
+)HLSL";
