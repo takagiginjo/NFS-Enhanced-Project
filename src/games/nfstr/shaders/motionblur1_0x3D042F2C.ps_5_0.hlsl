@@ -40,6 +40,13 @@ Texture2D<float4> mainTexture : register(t1);
 #define cmp -
 #include "../shared.h"
 
+float4 edgeSample(float2 p){
+ float4 c=mainTexture.SampleLevel(mainTexture_s,p,0);
+ float2 r=p*2-1;float k=smoothstep(.62,1.12,length(r));
+ if(k>0&&SI.ca_pixels>.001){uint w,h;mainTexture.GetDimensions(w,h);float2 px=1.0/float2(w,h);
+ float2 d=r/max(length(r),.001)*pow(k,max(1.,SI.ca_power*.65))*min(.48*SI.ca_pixels,1.15)*px;
+ d=sign(d)*min(abs(d),max(0,min(p,1-p)-px*.5));
+ c.r=mainTexture.SampleLevel(mainTexture_s,p+d,0).r;c.b=mainTexture.SampleLevel(mainTexture_s,p-d,0).b;}return c;}
 void main(
   float4 v0 : SV_Position0,
   float4 v1 : TEXCOORD0,
@@ -52,7 +59,7 @@ void main(
   float uvDet = uvDx.x * uvDy.y - uvDx.y * uvDy.x;
   if (SI.mb_mode >= 0.5) {
     float2 uv = v1.xy;
-    float4 center = mainTexture.SampleLevel(mainTexture_s, uv, 0);
+    float4 center = edgeSample(uv);
     uint dw,dh; depthTexture.GetDimensions(dw,dh);
     int2 depthMax = int2(dw,dh)-1;
     float depth = depthTexture.Load(int3(clamp(int2(uv*float2(dw,dh)),int2(0,0),depthMax),0)).x;
@@ -92,7 +99,7 @@ void main(
         float threshold = 1.5 + 0.2 * max(length(tapVector * size), length(motionVector * size));
         float adaptive = 1.0 - smoothstep(threshold, threshold * 3.0, mismatch);
         float tapWeight = accept * adaptive * (1.0 - 0.5*abs(t));
-        accum += mainTexture.SampleLevel(mainTexture_s, sampleUV, 0)*tapWeight;
+        accum += edgeSample(sampleUV)*tapWeight;
         weight += tapWeight;
       }
     }
