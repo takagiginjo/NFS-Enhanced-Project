@@ -277,7 +277,7 @@ void updateAtmosphere();
 void present(effect_runtime *rt){
     if(rt->get_device()->get_api()!=device_api::d3d11)return;
     std::lock_guard<std::recursive_mutex> lock(mutex);captured.clear();
-    updateBridge(tryAA&&(temporalMethod==1||ngxDevice)&&(mode==vector_blur||mode==off)&&!previewInput&&aaFrames>0);
+    updateBridge(tryAA&&(temporalMethod==1||ngxDevice)&&(mode==vector_blur||mode==off)&&!previewInput&&(temporalMethod==1||aaFrames>0));
     updateAtmosphere();
     auto serial=proxyFn<unsigned long long(*)()>("RivalsHybridGradeSerial");
     if(serial)lastNativeGradeSerial=serial();
@@ -667,7 +667,7 @@ void overlay(effect_runtime*){
 
     if(ImGui::CollapsingHeader("Temporal antialiasing",ImGuiTreeNodeFlags_DefaultOpen)){
         if(ImGui::Combo("AA method",&temporalMethod,"DLAA (NGX)\0TAA (experimental)\0")){updateBridge(false);aaLab.clear();tryAA=true;aaFrames=nativeEvaluations=0;jitterTrace=24;if(temporalMethod==0&&!ngxDevice)ngxRequest=true;}
-        if(temporalMethod==1){if(ImGui::SliderFloat("TAA history weight",&taaFeedback,.50f,.97f,"%.2f"))resetAA=true;if(ImGui::Checkbox("Invert TAA sampling jitter",&taaInvertJitter))resetAA=true;}
+        if(temporalMethod==1){ImGui::TextUnformatted("TAA requires native camera motion and game AA Off.");if(ImGui::SliderFloat("TAA history weight",&taaFeedback,.50f,.97f,"%.2f"))resetAA=true;if(ImGui::Checkbox("Invert TAA sampling jitter",&taaInvertJitter))resetAA=true;}
         if(ImGui::Checkbox("Enable temporal AA",&tryAA)){resetAA=true;updateBridge(false);}
         ImGui::Text("%s | Evaluations: %llu",aaMsg,aaFrames);
         if(ImGui::Checkbox("Native camera motion (FP32)",&nativeMV)){resetAA=true;jitterTrace=24;updateBridge(false);}
