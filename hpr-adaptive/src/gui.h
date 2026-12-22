@@ -23,7 +23,7 @@ static void gui_overlay(H runtime){(void)runtime;if(!gui)return;
  gui_text("Disable native sharpening for clean DLAA.");
  if(gui_check("Native sharpening",&enabled)){sharp=enabled?1:0;changed=true;}
  gui_text("Custom CAS: ReShade Home > HPR Enhanced - Adaptive CAS.");
- gui_section("Chromatic aberration");bool nca=nativeca!=0;if(gui_check("Native chromatic aberration",&nca)){nativeca=nca?1:0;changed=true;}
+ gui_section("Peripheral optics");gui_text("Peripheral defocus (%)");changed=gui_slider_max("##hpr_lens",&lens_pct,100)||changed;bool nca=nativeca!=0;if(gui_check("Native chromatic aberration",&nca)){nativeca=nca?1:0;changed=true;}
  gui_text("Custom CA (native sharpening and CA must be off)");changed=gui_slider_max("##hpr_ca",&customca,100)||changed;
  gui_section("Lighting (native)");gui_text("Exposure / light accumulation");changed=gui_slider("##hpr_exp",&exposure)||changed;gui_text("Bloom intensity");changed=gui_slider("##hpr_bloom",&bloom)||changed;
  gui_section("Color & lighting lab (pre-HUD)");
