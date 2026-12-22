@@ -2,13 +2,17 @@
 inline constexpr char kDlaaMotion[]=R"HLSL(
 Texture2D<float> depthTex:register(t0);
 Texture2D<float4> sceneMask:register(t1);
+Texture2D<float2> nativeVelocity:register(t2);
+cbuffer GameVelocity:register(b1){float4 gameVelocity[7];};
 RWTexture2D<float2> motion:register(u0);
 cbuffer Frame:register(b0) {
     float4 reprojX,reprojY,reprojZ,reprojW;
     float2 rasterJitter;
     uint2 size;
     float vehicleStrength;
-    float3 pad;
+    uint velocitySource;
+    float nativeScale;
+    float pad;
 };
 [numthreads(8,8,1)]
 void motionCS(uint3 id:SV_DispatchThreadID) {
@@ -28,7 +32,14 @@ void motionCS(uint3 id:SV_DispatchThreadID) {
     float alpha=sceneMask.Load(int3(id.xy,0)).a;
     float mask=1.0-smoothstep(.12,.55,alpha);
     float region=(1.0-smoothstep(.18,.32,abs(screen.x-.5)))*smoothstep(.38,.52,screen.y)*(1.0-smoothstep(.93,1.0,screen.y));
-    mv*=1.0-saturate(vehicleStrength)*mask*region;
+    float2 raw=nativeVelocity.Load(int3(id.xy,0))*2.0-1.0;
+    raw=sign(raw)*max(abs(raw)-1.001/255.0,0.0);
+    float2 objectMV=clamp(raw*gameVelocity[6].y*float2(size)*nativeScale,-16384.0,16384.0);
+    if(any(isnan(objectMV))||any(isinf(objectMV)))objectMV=0;
+    // A native post-process velocity is an experimental object-motion candidate, not verified rigid-body data.
+    if(velocitySource==2)mv=objectMV;
+    else if(velocitySource==1)mv=lerp(mv,objectMV,saturate(vehicleStrength)*mask*region);
+    else mv*=1.0-saturate(vehicleStrength)*mask*region;
     motion[id.xy]=mv;
 }
 )HLSL";
@@ -39,12 +50,15 @@ Texture2D<float4> historyColor:register(t1);
 Texture2D<float2> motionTex:register(t2);
 RWTexture2D<float4> result:register(u0);
 SamplerState linearClamp:register(s0);
-cbuffer Resolve:register(b0){float2 jitter;uint2 size;float feedback;uint reset;float2 pad;};
+cbuffer Resolve:register(b0){float2 jitter;uint2 size;float feedback;uint reset;float carJitter;float carClamp;};
 [numthreads(8,8,1)]
 void taaCS(uint3 id:SV_DispatchThreadID){
  if(any(id.xy>=size))return;
  float2 dim=float2(size),uv=(float2(id.xy)+.5)/dim;
- float2 currUV=uv+jitter/dim;
+ float alpha=currentColor.Load(int3(id.xy,0)).a;
+ float region=(1.0-smoothstep(.18,.32,abs(uv.x-.5)))*smoothstep(.38,.52,uv.y)*(1.0-smoothstep(.93,1.0,uv.y));
+ float car=region*(1.0-smoothstep(.12,.55,alpha));
+ float2 currUV=uv+jitter*lerp(1.0,carJitter,car)/dim;
  float4 curr=currentColor.SampleLevel(linearClamp,currUV,0);
  if(reset){result[id.xy]=curr;return;}
  int2 p=clamp(int2(currUV*dim),int2(0,0),int2(size)-1);
@@ -57,7 +71,8 @@ void taaCS(uint3 id:SV_DispatchThreadID){
   lo=min(lo,c);hi=max(hi,c);
  }
  float3 h=historyColor.SampleLevel(linearClamp,prev,0).rgb;
- h=clamp(h,lo,hi);
+ float3 expand=(hi-lo)*max(0.0,carClamp)*car;
+ h=clamp(h,lo-expand,hi+expand);
  float blend=lerp(feedback,min(feedback,.55),smoothstep(.5,24.,length(mv)));
  result[id.xy]=float4(lerp(curr.rgb,h,blend),curr.a);
 }

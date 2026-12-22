@@ -87,6 +87,9 @@ int ngxMode=1;
 bool zeroMotion027=false, adjustMV027=true;
 float jitterStrength=.50f;
 float vehicleHistoryStrength=1.f;
+int velocitySource031=1;
+float nativeScale031=-1.f;
+float taaCarJitter=1.f,taaCarClamp=0.f;
 int dlaaOutputMode=0;
 int temporalMethod=0; // 0 DLAA, 1 custom TAA
 float taaFeedback=.88f;
@@ -165,11 +168,11 @@ struct AaLab {
  if(!taa&&!h){NVSDK_NGX_DLSS_Create_Params a{};a.Feature.InWidth=W;a.Feature.InTargetWidth=W;a.Feature.InHeight=H;a.Feature.InTargetHeight=H;a.Feature.InPerfQualityValue=NVSDK_NGX_PerfQuality_Value_DLAA;a.InFeatureCreateFlags=NVSDK_NGX_DLSS_Feature_Flags_IsHDR|NVSDK_NGX_DLSS_Feature_Flags_MVLowRes|(reverse?NVSDK_NGX_DLSS_Feature_Flags_DepthInverted:0);depthReversed=reverse;
  auto rc=NGX_D3D11_CREATE_DLSS_EXT(ctx,&h,p,&a);if(NVSDK_NGX_FAILED(rc)||!h)return fail("create",rc);}
  if(useNative){
-    struct Params {float m[16],jitter[2]; UINT width,height; float vehicleStrength,pad[3];} params{};
+    struct Params {float m[16],jitter[2]; UINT width,height; float vehicleStrength; UINT velocitySource; float nativeScale,pad;} params{};
     static_assert(sizeof(Params)==96);
-    memcpy(params.m,frame->reproj,sizeof(params.m));params.jitter[0]=adjustMV027?frame->jitterX:0.f;params.jitter[1]=adjustMV027?frame->jitterY:0.f;params.width=W;params.height=H;params.vehicleStrength=vehicleHistoryStrength;
+    memcpy(params.m,frame->reproj,sizeof(params.m));params.jitter[0]=adjustMV027?frame->jitterX:0.f;params.jitter[1]=adjustMV027?frame->jitterY:0.f;params.width=W;params.height=H;params.vehicleStrength=vehicleHistoryStrength;params.velocitySource=UINT(velocitySource031);params.nativeScale=nativeScale031;
     c->UpdateSubresource(fpCB.Get(),0,nullptr,&params,0,0);
-    c->CSSetShader(fpCS.Get(),nullptr,0);c->CSSetConstantBuffers(0,1,fpCB.GetAddressOf());ID3D11ShaderResourceView* inputs[]={depthView,sceneView};c->CSSetShaderResources(0,2,inputs);
+    c->CSSetShader(fpCS.Get(),nullptr,0);c->CSSetConstantBuffers(0,1,fpCB.GetAddressOf());if(numCB)c->CSSetConstantBuffers1(1,1,b.GetAddressOf(),&firstCB,&numCB);else c->CSSetConstantBuffers(1,1,b.GetAddressOf());ID3D11ShaderResourceView* inputs[]={depthView,sceneView,vel};c->CSSetShaderResources(0,3,inputs);
     if(!lastNative||frame->cameraCut||frame->frame!=lastFrame+1)resetAA=true;
  }else{
     c->CSSetShader(cs.Get(),nullptr,0);if(numCB)c->CSSetConstantBuffers1(0,1,b.GetAddressOf(),&firstCB,&numCB);else c->CSSetConstantBuffers(0,1,b.GetAddressOf());c->CSSetShaderResources(0,1,&vel);
@@ -178,11 +181,11 @@ struct AaLab {
  c->CSSetUnorderedAccessViews(0,1,u.GetAddressOf(),nullptr);c->Dispatch((W+7)/8,(H+7)/8,1);c->ClearState();
  if(useNative && zeroMotion027){const float zeros[4]={};c->ClearUnorderedAccessViewFloat(u.Get(),zeros);}
  if(taa){
-  struct TaaParams{float jitter[2];UINT width,height;float feedback;UINT reset;float pad[2];} params{};static_assert(sizeof(TaaParams)==32);
-  float sign=taaInvertJitter?-1.f:1.f;params.jitter[0]=sign*frame->jitterX;params.jitter[1]=sign*frame->jitterY;params.width=W;params.height=H;params.feedback=taaFeedback;params.reset=resetAA?1u:0u;
+  struct TaaParams{float jitter[2];UINT width,height;float feedback;UINT reset;float carJitter,carClamp;} params{};static_assert(sizeof(TaaParams)==32);
+  float sign=taaInvertJitter?-1.f:1.f;params.jitter[0]=sign*frame->jitterX;params.jitter[1]=sign*frame->jitterY;params.width=W;params.height=H;params.feedback=taaFeedback;params.reset=resetAA?1u:0u;params.carJitter=taaCarJitter;params.carClamp=taaCarClamp;
   c->UpdateSubresource(taaCB.Get(),0,nullptr,&params,0,0);ID3D11ShaderResourceView* inputs[]={sceneView,historyView.Get(),mvView.Get()};
   c->CSSetShader(taaCS.Get(),nullptr,0);c->CSSetShaderResources(0,3,inputs);c->CSSetUnorderedAccessViews(0,1,outUav.GetAddressOf(),nullptr);c->CSSetConstantBuffers(0,1,taaCB.GetAddressOf());c->CSSetSamplers(0,1,taaSampler.GetAddressOf());c->Dispatch((W+7)/8,(H+7)/8,1);c->ClearState();c->CopyResource(history.Get(),out.Get());
-  if(jitterTrace){--jitterTrace;char msg[192];sprintf_s(msg,"[TAA030] reset=%u frame=%u feedback=%.2f jitter=(%.5f,%.5f)",params.reset,frame->frame,taaFeedback,params.jitter[0],params.jitter[1]);reshade::log::message(reshade::log::level::info,msg);}
+  if(jitterTrace){--jitterTrace;char msg[192];sprintf_s(msg,"[TAA031] reset=%u frame=%u feedback=%.2f jitter=(%.5f,%.5f) source=%d scale=%.2f carJitter=%.2f clamp=%.2f",params.reset,frame->frame,taaFeedback,params.jitter[0],params.jitter[1],velocitySource031,nativeScale031,taaCarJitter,taaCarClamp);reshade::log::message(reshade::log::level::info,msg);}
   ++nativeEvaluations;++aaFrames;lastFrame=frame->frame;lastJitterX=frame->jitterX;lastJitterY=frame->jitterY;lastNative=true;resetAA=false;strcpy_s(aaMsg,"TAA / native camera reprojection");return true;
  }
  NVSDK_NGX_D3D11_DLSS_Eval_Params e{};e.Feature.pInColor=rgb;e.Feature.pInOutput=out.Get();e.pInDepth=z;e.pInMotionVectors=mv.Get();e.InMVScaleX=e.InMVScaleY=useNative?1.f:aaScale;
@@ -191,7 +194,7 @@ struct AaLab {
  auto rc=NGX_D3D11_EVALUATE_DLSS_EXT(ctx,h,p,&e);if(NVSDK_NGX_FAILED(rc))return fail("evaluate",rc);
  if(!aaFrames)reshade::log::message(reshade::log::level::info,"Hybrid: first NGX DLAA evaluation succeeded");
  if(useNative){
-   if(jitterTrace){--jitterTrace;char trace[256];sprintf_s(trace,"[DLAA030] mode=%d zero=%d adjust=%d reset=%d eval=%llu enabled=%d amplitude=%.3f car=%.2f output=%d raster=(%.5f,%.5f) NGX=(%.5f,%.5f)",ngxMode,int(zeroMotion027),int(adjustMV027),int(e.InReset),nativeEvaluations,int(jitterEnabled),jitterStrength,vehicleHistoryStrength,dlaaOutputMode,frame->jitterX,frame->jitterY,e.InJitterOffsetX,e.InJitterOffsetY);reshade::log::message(reshade::log::level::info,trace);}
+   if(jitterTrace){--jitterTrace;char trace[256];sprintf_s(trace,"[DLAA031] mode=%d zero=%d adjust=%d reset=%d eval=%llu enabled=%d amplitude=%.3f car=%.2f output=%d source=%d scale=%.2f raster=(%.5f,%.5f) NGX=(%.5f,%.5f)",ngxMode,int(zeroMotion027),int(adjustMV027),int(e.InReset),nativeEvaluations,int(jitterEnabled),jitterStrength,vehicleHistoryStrength,dlaaOutputMode,velocitySource031,nativeScale031,frame->jitterX,frame->jitterY,e.InJitterOffsetX,e.InJitterOffsetY);reshade::log::message(reshade::log::level::info,trace);}
    if(!nativeEvaluations){char msg[256];sprintf_s(msg,"[DLAA] native FP32 camera motion, %ux%u, reverseZ=%d raster jitter %.4f %.4f",W,H,int(reverse),frame->jitterX,frame->jitterY);reshade::log::message(reshade::log::level::info,msg);}
    ++nativeEvaluations;lastFrame=frame->frame;lastJitterX=frame->jitterX;lastJitterY=frame->jitterY;
    strcpy_s(aaMsg,"DLAA / native camera reprojection");
@@ -663,11 +666,11 @@ void updateAtmosphere(){
 }
 void overlay(effect_runtime*){
     std::lock_guard<std::recursive_mutex> lock(mutex);
-    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.30 EXP");
+    ImGui::TextUnformatted("NFS Rivals Enhanced Hybrid 0.31 EXP");
 
     if(ImGui::CollapsingHeader("Temporal antialiasing",ImGuiTreeNodeFlags_DefaultOpen)){
         if(ImGui::Combo("AA method",&temporalMethod,"DLAA (NGX)\0TAA (experimental)\0")){updateBridge(false);aaLab.clear();tryAA=true;aaFrames=nativeEvaluations=0;jitterTrace=24;if(temporalMethod==0&&!ngxDevice)ngxRequest=true;}
-        if(temporalMethod==1){ImGui::TextUnformatted("TAA requires native camera motion and game AA Off.");if(ImGui::SliderFloat("TAA history weight",&taaFeedback,.50f,.97f,"%.2f"))resetAA=true;if(ImGui::Checkbox("Invert TAA sampling jitter",&taaInvertJitter))resetAA=true;}
+        if(temporalMethod==1){ImGui::TextUnformatted("TAA requires native camera motion and game AA Off.");if(ImGui::SliderFloat("TAA history weight",&taaFeedback,.50f,.97f,"%.2f"))resetAA=true;if(ImGui::Checkbox("Invert TAA sampling jitter",&taaInvertJitter))resetAA=true;if(ImGui::SliderFloat("Car sampling jitter",&taaCarJitter,-1.f,1.f,"%.2f")){resetAA=true;jitterTrace=24;}if(ImGui::SliderFloat("Car history clamp relaxation",&taaCarClamp,0.f,.5f,"%.2f")){resetAA=true;jitterTrace=24;}}
         if(ImGui::Checkbox("Enable temporal AA",&tryAA)){resetAA=true;updateBridge(false);}
         ImGui::Text("%s | Evaluations: %llu",aaMsg,aaFrames);
         if(ImGui::Checkbox("Native camera motion (FP32)",&nativeMV)){resetAA=true;jitterTrace=24;updateBridge(false);}
@@ -678,8 +681,10 @@ void overlay(effect_runtime*){
             bool changed027=ImGui::Combo("NGX convention",&ngxMode,modes027,5);
             changed027|=ImGui::Checkbox("Pass jitter to camera MV shader",&adjustMV027);
             changed027|=ImGui::Checkbox("Zero motion (parked test only)",&zeroMotion027);
+            changed027|=ImGui::Combo("Temporal velocity source",&velocitySource031,"Camera + car suppression (0.30)\0Camera + native car velocity\0Native velocity full scene (diagnostic)\0");
+            if(velocitySource031!=0) changed027|=ImGui::SliderFloat("Native velocity scale / sign",&nativeScale031,-2.f,2.f,"%.2f");
             changed027|=ImGui::SliderFloat("Chase-car history stabilization (EXP)",&vehicleHistoryStrength,0.f,1.f,"%.2f");
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Reduces camera-only history motion on the native protected-car mask. Set 0 for the 0.27 behavior; reduce for moving cameras.");
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Blends masked car motion toward the selected source. The native mask and native velocity are not verified object IDs or rigid-body vectors.");
             if(changed027){resetAA=true;jitterTrace=24;}
             ImGui::Combo("DLAA output comparison",&dlaaOutputMode,"DLAA full scene\0Raw scene (jitter stays active)\0Split: raw left / DLAA right\0Raw protected car\0Spatial AA protected car\0");
             if(ImGui::IsItemHovered()) ImGui::SetTooltip("Keeps NGX and raster jitter active. Raw-car modes use the original protected-alpha mask, not verified object IDs. Spatial mode filters high-contrast edges only.");
@@ -833,7 +838,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE reshade_mo
     reshade::register_event<Event::draw_indexed>(draw_indexed);
     reshade::register_event<Event::reshade_present>(present);
     reshade::register_overlay("NFS Rivals Enhanced",overlay);
-    log("[Rivals] Enhanced Hybrid 0.30 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
+    log("[Rivals] Enhanced Hybrid 0.31 EXP VMB + HDR/FXAA grade loaded; DLAA / VMB / grading sections.");
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE reshade_module){
