@@ -4,7 +4,7 @@ Texture2D<float4> velocity : register(t1);
 Texture2D<float4> depthTex : register(t2);
 SamplerState sceneSampler : register(s0);
 cbuffer TAA : register(b1) { float4 taa[11]; };
-cbuffer Controls : register(b2) { float4 settings; float4 dimensions; float4 rejection; float4 grade; float4 grade2; float4 atmosphere; }; // samples, shutter, CA edge px, max blur px; width,height,1/w,1/h
+cbuffer Controls : register(b2) { float4 settings; float4 dimensions; float4 rejection; float4 grade; float4 grade2; }; // samples, shutter, CA edge px, max blur px; width,height,1/w,1/h
 float depthAt(float2 uv) { return depthTex.Load(int3(clamp(int2(uv*dimensions.xy),int2(0,0),int2(dimensions.xy)-1),0)).x; }
 float2 rawAt(float2 uv) { return velocity.Load(int3(clamp(int2(uv*dimensions.xy),int2(0,0),int2(dimensions.xy)-1),0)).xy; }
 float2 motionAt(float2 uv,float d) {
@@ -35,20 +35,8 @@ float3 colorAt(float2 uv,float2 ca) {
  return c;
 }
 // Neutral at 100%. Applied once after blur/CA, before HUD, no extra samples.
-float3 MountainMorningInspired(float3 c) {
-  c = saturate(c);
-  float y = dot(c, float3(0.2126, 0.7152, 0.0722));
-  float shaped = saturate(y + 0.14 * (y - 0.5) * 4.0 * y * (1.0 - y));
-  float3 grade = c * (shaped / max(y, 0.0001));
-  float3 tint = lerp(float3(0.91, 0.97, 1.045), float3(1.035, 1.015, 0.965), smoothstep(0.20, 0.78, y));
-  grade *= tint;
-  float chroma = dot(grade, float3(0.2126, 0.7152, 0.0722));
-  float greenDominance = smoothstep(0.015, 0.25, c.g - max(c.r, c.b));
-  grade = lerp(chroma.xxx, grade, 0.91 - 0.13 * greenDominance);
-  return saturate(grade);
-}
 float3 gradeColor(float3 c) {
- if(all(grade==1.0)&&grade2.x==1.0) return atmosphere.x>0.0?lerp(c,MountainMorningInspired(c),saturate(atmosphere.x)):c;
+ if(all(grade==1.0)&&grade2.x==1.0) return c;
  float y=dot(c,float3(0.2126,0.7152,0.0722));
  float shadowMask=1.0-smoothstep(0.0,0.6,y);
  float highlightMask=smoothstep(0.4,1.0,y);
@@ -61,7 +49,6 @@ float3 gradeColor(float3 c) {
  c=lerp(y.xxx,c,1.0+v*(v>0.0?1.0-saturate(sat):1.0));
  float t=(grade.z-1.0)*0.14;
  c*=float3(1.0+t,1.0,1.0-t);
- if(atmosphere.x>0.0)c=lerp(c,MountainMorningInspired(c),saturate(atmosphere.x));
  return saturate(c);
 }
 // Experimental chase-camera mask: screen ellipse plus optional depth agreement.
