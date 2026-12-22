@@ -11,14 +11,41 @@ static void md5block(U*h,const unsigned char*p){static const U shift[4][4]={{7,1
 static void checksum(const unsigned char*p,U n,U*h){h[0]=0x67452301;h[1]=0xefcdab89;h[2]=0x98badcfe;h[3]=0x10325476;p+=20;n-=20;U total=n;while(n>=64){md5block(h,p);p+=64;n-=64;}unsigned char b[64];zeros(b,64);if(n>=56){cpbytes(b,p,n);b[n]=0x80;md5block(h,b);zeros(b,64);}else{cpbytes(b+4,p,n);b[4+n]=0x80;}store32(b,total*8);store32(b+60,(total*8>>2)|1);md5block(h,b);}
 static bool valid_checksum(const unsigned char*p,U n){if(n<32)return false;U h[4];checksum(p,n,h);for(U i=0;i<4;i++)if(h[i]!=load32(p+4+4*i))return false;return true;}
 #define PATCH_MAX 16384u
-static const U pcrc[4]={0xE6A78F4E,0xCEABFAA9,0xF511D8A5,0xF9A6EA87};
-static const Q phash[4]={0xF6AB3CD1E99B44FDULL,0xBDC473CEC85E5C44ULL,0x7545E712A8D20DB5ULL,0x15FE08A29CE5058BULL};
-static const U psize[4]={2688,4972,5128,11420};
-static int patch_kind(U crc,Q hash,U n){for(int i=0;i<4;i++)if(crc==pcrc[i]&&hash==phash[i]&&n==psize[i])return i;return -1;}
+static const U pcrc[5]={0xE6A78F4E,0xCEABFAA9,0xF511D8A5,0xF9A6EA87,0xF2E3D082};
+static const Q phash[5]={0xF6AB3CD1E99B44FDULL,0xBDC473CEC85E5C44ULL,0x7545E712A8D20DB5ULL,0x15FE08A29CE5058BULL,0x24ECFA241D36EE89ULL};
+static const U psize[5]={2688,4972,5128,11420,8080};
+static int patch_kind(U crc,Q hash,U n){for(int i=0;i<5;i++)if(crc==pcrc[i]&&hash==phash[i]&&n==psize[i])return i;return -1;}
 static U fbits(U percent){union{float f;U u;}v;v.f=(float)percent/100.0f;return v.u;}
 typedef struct {U at,n,w[7];} Edit;
 static Edit mul_edit(U at,U mask,U reg,U swizzle,U pct){Edit e={at,7,{0x07000038,mask,reg,swizzle,reg,0x4001,0}};e.w[6]=fbits(pct);return e;}
-static U patch_shader(const unsigned char*in,U n,unsigned char*out,int kind,U sharp,U mb,U ao,U radius,U nativeca,U exposure,U bloom){if(kind<0||kind>3||n!=psize[kind]||load32(in)!=0x43425844||load32(in+24)!=n||!valid_checksum(in,n))return 0;U count=load32(in+28),chunk=0,chunkidx=0;if(count>16||32+4*count>n)return 0;for(U i=0;i<count;i++){U p=load32(in+32+4*i);if(p>n-8)return 0;if(load32(in+p)==0x58454853){chunk=p;chunkidx=i;break;}}if(!chunk)return 0;U bytes=load32(in+chunk+4),base=chunk+8;if(bytes%4||bytes>n-base||bytes<8||load32(in+base+4)!=bytes/4)return 0;Edit e[4];U ne=0;
+/* TAA-only: remove negative lobes from the history cubic kernel and the
+ * jitter-dependent 9-tap current-frame weights. Keep motion, clipping,
+ * disocclusion, history blend and alpha unchanged. No CB layout changes. */
+static U patch_taa(const unsigned char*in,U n,unsigned char*out,U chunk,U chunkidx,U count,U bytes,U base){
+ static const U weights[]={0x8000034,0x1000f2,0xf,0x208e46,0x0,0x8,0x4001,0x0,0x8000034,0x1000f2,0x10,0x208e46,0x0,0x9,0x4001,0x0,0x8000034,0x100012,0x11,0x208006,0x0,0xa,0x4001,0x0,0xa000011,0x100022,0x11,0x100e46,0xf,0x4002,0x3f800000,0x3f800000,0x3f800000,0x3f800000,0xa000011,0x100042,0x11,0x100e46,0x10,0x4002,0x3f800000,0x3f800000,0x3f800000,0x3f800000,0x7000000,0x100022,0x11,0x100556,0x11,0x100aa6,0x11,0x7000000,0x100022,0x11,0x100556,0x11,0x100006,0x11,0x7000031,0x100042,0x11,0x4001,0x358637bd,0x100556,0x11,0x9000037,0x100012,0x10,0x100aa6,0x11,0x100006,0x10,0x4001,0x3f800000,0x9000037,0x100022,0x11,0x100aa6,0x11,0x100556,0x11,0x4001,0x3f800000,0x700000e,0x1000f2,0xf,0x100e46,0xf,0x100556,0x11,0x700000e,0x1000f2,0x10,0x100e46,0x10,0x100556,0x11,0x700000e,0x100012,0x11,0x100006,0x11,0x100556,0x11};
+ static const U at[]={858,866,894,915,925,967,1014,1035,1045};
+ static const U cbreg[]={8,8,8,8,9,9,9,9,10};
+ static const U sw[]={0x00208556,0x00208006,0x00208aa6,0x00208ff6,0x00208006,0x00208556,0x00208aa6,0x00208ff6,0x00208006};
+ if(bytes!=6980||load32(in+base+35*4)!=0x02000068||load32(in+base+36*4)!=15||
+    load32(in+base+494*4)!=0x0b000038||load32(in+base+542*4)!=0x11000032)return 0;
+ for(U j=0;j<9;j++){U pos=base+at[j]*4; if(load32(in+pos)!=(j?0x0a000032:0x08000038)||load32(in+pos+5*4)!=sw[j]||load32(in+pos+6*4)!=0||load32(in+pos+7*4)!=cbreg[j])return 0;}
+ U delta=sizeof(weights)-9*4;if(n+delta>PATCH_MAX)return 0;
+ cpbytes(out,in,base);U op=base,idx=0;
+ for(U i=0;i<bytes/4;){
+  if(i==858){for(U j=0;j<sizeof(weights)/4;j++){store32(out+op,weights[j]);op+=4;}}
+  if(idx<9&&i==at[idx]){U len=idx?10:8;store32(out+op,load32(in+base+i*4)-0x01000000);op+=4;for(U j=1;j<5;j++){store32(out+op,load32(in+base+(i+j)*4));op+=4;}store32(out+op,sw[idx]-0x00108000);op+=4;store32(out+op,cbreg[idx]+7);op+=4;for(U j=8;j<len;j++){store32(out+op,load32(in+base+(i+j)*4));op+=4;}i+=len;idx++;continue;}
+  U v=load32(in+base+i*4);
+  if(i==36)v=18;
+  if((i>=501&&i<=504)||(i>=550&&i<=552))v=0;
+  store32(out+op,v);op+=4;i++;
+ }
+ if(idx!=9||op!=base+bytes+delta)return 0;
+ cpbytes(out+op,in+base+bytes,n-base-bytes);
+ store32(out+24,n+delta);store32(out+chunk+4,bytes+delta);store32(out+base+4,(bytes+delta)/4);
+ for(U i=0;i<count;i++){U old=load32(in+32+4*i);if(i!=chunkidx&&old>chunk)store32(out+32+4*i,old+delta);}
+ U h[4];checksum(out,n+delta,h);for(U i=0;i<4;i++)store32(out+4+4*i,h[i]);return n+delta;
+}
+static U patch_shader(const unsigned char*in,U n,unsigned char*out,int kind,U sharp,U mb,U ao,U radius,U nativeca,U exposure,U bloom){if(kind<0||kind>4||n!=psize[kind]||load32(in)!=0x43425844||load32(in+24)!=n||!valid_checksum(in,n))return 0;U count=load32(in+28),chunk=0,chunkidx=0;if(count>16||32+4*count>n)return 0;for(U i=0;i<count;i++){U p=load32(in+32+4*i);if(p>n-8)return 0;if(load32(in+p)==0x58454853){chunk=p;chunkidx=i;break;}}if(!chunk)return 0;U bytes=load32(in+chunk+4),base=chunk+8;if(bytes%4||bytes>n-base||bytes<8||load32(in+base+4)!=bytes/4)return 0;if(kind==4)return patch_taa(in,n,out,chunk,chunkidx,count,bytes,base);Edit e[4];U ne=0;
  if(kind==0&&nativeca==0){if(load32(in+base+51*4)!=0x0304001f)return 0;e[ne++]=(Edit){51,5,{0x05000036,0x00100082,0,0x4001,0}};}
  if(kind==0&&sharp==0){if(load32(in+base+202*4)!=0x08000031||load32(in+base+210*4)!=0x0304001f)return 0;e[ne++]=(Edit){210,5,{0x05000036,0x00100082,0,0x4001,0}};}
  if(kind==1&&mb!=100){if(load32(in+base+263*4)!=0x07000038)return 0;e[ne++]=mul_edit(270,0x001000f2,2,0x00100e46,mb);}

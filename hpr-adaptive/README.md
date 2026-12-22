@@ -33,3 +33,7 @@ Two supplied captures contain full-HD geometry plus native AO and TAA constants.
 
 ## Validation
 Cross-compiled and linked Windows x64 addon with Clang/lld-link. Host logic test including defaults and camera filters passed. All four existing DXBC patches passed original/modified checksum and instruction boundary validation against supplied shaders. New HLSL is compiled by D3DCompiler at runtime and has not been validated in-game or with a local HLSL compiler. No measured GPU cost. No original game assets distributed. Source, optional CAS shader, and Windows build script included.
+
+## 0.4.6 TAA Soft EXP
+
+Based on the last user-confirmed DLAA-working 0.4.4 pipeline; the 0.4.5 Mountain Morning variant and primary-device restriction are not included in this build. The separate final sharpening toggle remains off by default. For native TAA (without the external DLAA addon), enable **Remove TAA sharpening (native TAA only)** in HPR Enhanced or set `[Native] TAASoftFilter=1`. Off by default to preserve the DLAA path. The patch only matches the exact 8080-byte TAA PS F2E3D082: remove negative lobes in history cubic reconstruction, clamp and normalize the nine runtime current-frame weights, preserve depth/velocity, history clipping, blend and alpha. No game bytecode is shipped. Log `Native patch applied CRC=F2E3D082` confirms replacement draw. Revert by unchecking; use `TAASoftFilter=0` with DLAA. Experimental, not runtime-tested.
