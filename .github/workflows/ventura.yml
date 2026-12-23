@@ -1,0 +1,26 @@
+name: Ventura Enhanced
+on:
+  push:
+    branches: [experiment/ventura-enhanced]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: crosire/reshade
+          ref: v6.7.3
+          path: sdk
+      - shell: bash
+        run: |
+          git -C sdk submodule update --init deps/imgui
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/NVIDIA/DLSS.git ngx
+          git -C ngx sparse-checkout set include lib/Windows_x86_64
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: cl /LD /EHsc /O2 /MD /std:c++20 /D_CRT_SECURE_NO_WARNINGS /I sdk/include /I sdk/deps/imgui /I ngx/include ventura/src/dlss.cpp /link /OUT:nfs16dlss.addon64 ngx/lib/Windows_x86_64/nvsdk_ngx_d.lib user32.lib advapi32.lib d3dcompiler.lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ventura-01-EXP
+          path: nfs16dlss.addon64
