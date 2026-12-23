@@ -1,0 +1,22 @@
+name: Ventura Bay DX11 probe
+on:
+  push:
+    branches: [experiment/nfs2015-probe]
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: crosire/reshade
+          ref: v6.7.3
+          path: sdk
+          submodules: recursive
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: cl /std:c++17 /EHsc /O2 /LD /I sdk/include /I sdk/deps/imgui nfs2015/probe.cpp user32.lib /link /OUT:NFS2015-Probe.addon64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NFS2015-Probe-001
+          path: NFS2015-Probe.addon64
