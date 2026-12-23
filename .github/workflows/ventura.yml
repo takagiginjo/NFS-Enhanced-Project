@@ -17,9 +17,10 @@ jobs:
         run: |
           git -C sdk submodule update --init deps/imgui
           git clone --depth 1 --filter=blob:none --sparse https://github.com/NVIDIA/DLSS.git ngx
-          git -C ngx sparse-checkout set include lib/Windows_x86_64
+          git -C ngx sparse-checkout set include lib/Windows_x86_64/x64
+          test -f ngx/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib
       - uses: ilammy/msvc-dev-cmd@v1
-      - run: cl /LD /EHsc /O2 /MD /std:c++20 /D_CRT_SECURE_NO_WARNINGS /I sdk/include /I sdk/deps/imgui /I ngx/include ventura/src/dlss.cpp /link /OUT:nfs16dlss.addon64 ngx/lib/Windows_x86_64/nvsdk_ngx_d.lib user32.lib advapi32.lib d3dcompiler.lib
+      - run: cl /LD /EHsc /O2 /MD /std:c++20 /D_CRT_SECURE_NO_WARNINGS /I sdk/include /I sdk/deps/imgui /I ngx/include ventura/src/dlss.cpp /link /OUT:nfs16dlss.addon64 ngx/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib user32.lib advapi32.lib d3dcompiler.lib
       - uses: actions/upload-artifact@v4
         with:
           name: Ventura-01-EXP
