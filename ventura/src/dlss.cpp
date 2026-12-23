@@ -386,6 +386,8 @@ void current_jitter(float &x, float &y)
 // the DLSS output, in a reversibly tonemapped space because the image is HDR.
 const char kSharpenSource[] = R"(
 cbuffer Constants : register(b0){float Sharpness,shutter,ca,lens,ev,bloom,quality,debugMV,guard,vr,dr,threshold,radius,contrast,sat,temp,roll,vig,startEdge,film,mtn,coolV,warmV,greenV,vStart,vSoft,flank,mContrast;};
+Texture2D<float4> BloomMap:register(t4);
+SamplerState BloomLinear:register(s0);
 Texture2D<float4> RawScene:register(t3);
 Texture2D<float2> MV:register(t1);
 Texture2D<float> Z:register(t2);
@@ -447,17 +449,16 @@ float diff=abs(lumV(raw)-lumV(rgb))/(.12+lumV(rgb)+lumV(raw));
 float mask=smoothstep(.08,.5,diff)*(1-smoothstep(2,14,length(v)));
 rgb=lerp(rgb,raw,.55*guard*mask);}}
 float3 baseV=max(Source[p].rgb,0);
-float3 blurV=0,glow=0;float wt=0;
-if(lens*edge>0||bloom>0){
+float3 blurV=0;
+if(lens*edge>0){
 [loop]for(int j=0;j<16;j++){
 float rr=sqrt((j+.5)/16.0);float2 dir=float2(cos(j*2.399963),sin(j*2.399963))*rr;
 if(lens*edge>0)blurV+=tapV(p+dir*lens*edge,size);
-if(bloom>0){float3 lightV=tapV(p+dir*radius,size);float y=lumV(lightV);float weight=exp2(-3*rr*rr);
-glow+=lightV*(smoothstep(.55*threshold,1.45*threshold+.001,y)*weight);wt+=weight;}}
+}
 if(lens*edge>0)rgb=lerp(rgb,blurV/16,edge*saturate(lens*.5)*.85);}
 if(ca*edge>0){float2 offsetV=radial*ca*edge;float3 shiftV=float3(tapV(p+offsetV,size).r,baseV.g,tapV(p-offsetV,size).b);
 rgb=max(0,rgb+(shiftV-baseV)*.45/(1+edge*lens*.4));}
-rgb=(rgb+glow*bloom/max(wt,.001))*exp2(ev);
+if(bloom>0)rgb+=BloomMap.SampleLevel(BloomLinear,uv,0).rgb*bloom;rgb*=exp2(ev);
 rgb*=float3(1+.15*temp,1,1-.15*temp);
 rgb=max(0,lerp(lumV(rgb).xxx,rgb,sat));
 if(contrast!=1)rgb=.18*pow(rgb/.18,contrast);
@@ -531,12 +532,90 @@ buffer.ByteWidth=112;
 	return true;
 }
 
+static ID3D11ShaderResourceView* vbRead[2]={};
+static ID3D11UnorderedAccessView* vbWrite[2]={};
+static ID3D11ComputeShader* vbCS[3]={};
+static ID3D11SamplerState* vbSampler=nullptr;
+static unsigned vbW=0,vbH=0;
+static bool vbFailed=false;
+static void vbFree(){
+for(auto &r:vbRead)release(r);
+for(auto &r:vbWrite)release(r);
+for(auto &r:vbCS)release(r);
+release(vbSampler);vbW=vbH=0;vbFailed=false;
+}
+static bool vbPrepare(unsigned w,unsigned h){
+if(vbFailed)return false;
+if(vbW==w&&vbH==h&&vbSampler)return true;
+vbFree();vbFailed=true;
+const char src[]=R"(
+cbuffer Params:register(b0){float4 unusedA,unusedB;float4 settingsB;float radiusB;};
+Texture2D<float4> inputB:register(t0);
+RWTexture2D<float4> outputB:register(u0);
+[numthreads(8,8,1)]
+void main(uint3 id:SV_DispatchThreadID){
+uint w,h;outputB.GetDimensions(w,h);if(id.x>=w||id.y>=h)return;
+int2 p=int2(id.xy);float3 sum=0;
+#if PASS == 0
+uint iw,ih;inputB.GetDimensions(iw,ih);
+[unroll]for(int i=0;i<4;i++){
+int2 q=min(p*2+int2(i%2,i/2),int2(iw,ih)-1);
+float3 c=max(inputB[q].rgb,0);
+float y=max(c.r,max(c.g,c.b));
+float thresholdB=max(settingsB.w,0);
+float knee=max(.001,thresholdB*.5);
+float soft=clamp(y-thresholdB+knee,0,2*knee);
+float amount=max(y-thresholdB,soft*soft/(4*knee));
+sum+=c*(amount/max(y,.0001))/(1+amount*.25);}
+sum*=.25;
+#else
+int2 axisB=PASS==1?int2(1,0):int2(0,1);
+float rad=clamp(radiusB*.5,1,16);
+int countB=int(ceil(rad));float sigma=max(.65,rad*.45);float weights=0;
+[loop]for(int j=-countB;j<=countB;j++){
+float weight=exp(-.5*j*j/(sigma*sigma));
+sum+=inputB[clamp(p+axisB*j,int2(0,0),int2(w,h)-1)].rgb*weight;weights+=weight;}
+sum/=weights;
+#endif
+outputB[p]=float4(sum,1);
+}
+)";
+for(int i=0;i<3;i++){
+D3D_SHADER_MACRO macros[]={{"PASS",i==0?"0":i==1?"1":"2"},{nullptr,nullptr}};
+ID3DBlob* code=nullptr;
+if(FAILED(D3DCompile(src,sizeof(src)-1,nullptr,macros,nullptr,"main","cs_5_0",0,0,&code,nullptr)))return false;
+HRESULT hr=g_device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vbCS[i]);release(code);
+if(FAILED(hr))return false;}
+for(int i=0;i<2;i++){
+D3D11_TEXTURE2D_DESC d={};d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+ID3D11Texture2D* tex=nullptr;
+if(FAILED(g_device->CreateTexture2D(&d,nullptr,&tex)))return false;
+HRESULT hr=g_device->CreateShaderResourceView(tex,nullptr,&vbRead[i]);
+if(SUCCEEDED(hr))hr=g_device->CreateUnorderedAccessView(tex,nullptr,&vbWrite[i]);release(tex);
+if(FAILED(hr))return false;}
+D3D11_SAMPLER_DESC sd={};sd.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxAnisotropy=1;sd.ComparisonFunc=D3D11_COMPARISON_NEVER;
+if(FAILED(g_device->CreateSamplerState(&sd,&vbSampler)))return false;
+vbW=w;vbH=h;vbFailed=false;return true;
+}
 void sharpen(ID3D11DeviceContext *context, ID3D11UnorderedAccessView *target, ID3D11ShaderResourceView **views)
 {
-const float constants[28]={g_sharpness,fx[0],fx[1],fx[2],fx[3],fx[4],fx[5],fx[6],fx[7],fx[8],fx[9],fx[10],fx[11],fx[12],fx[13],fx[14],fx[15],fx[16],fx[17],fx[18],fx[19],fx[20],fx[21],fx[22],fx[23],fx[24],fx[25],fx[26]};
+float constants[28]={g_sharpness,fx[0],fx[1],fx[2],fx[3],fx[4],fx[5],fx[6],fx[7],fx[8],fx[9],fx[10],fx[11],fx[12],fx[13],fx[14],fx[15],fx[16],fx[17],fx[18],fx[19],fx[20],fx[21],fx[22],fx[23],fx[24],fx[25],fx[26]};
 	context->ClearState();
-	context->UpdateSubresource(g_sharpen_constants, 0, nullptr, constants, 0, 0);
-	context->CSSetShader(g_sharpen_shader, nullptr, 0);
+	if(constants[5]>0&&!vbPrepare((g_out_width+1)/2,(g_out_height+1)/2))constants[5]=0;
+context->UpdateSubresource(g_sharpen_constants, 0, nullptr, constants, 0, 0);
+	if(constants[5]>0){
+for(int i=0;i<3;i++){
+auto inB=i?vbRead[(i-1)&1]:g_unsharpened_srv;
+context->CSSetShader(vbCS[i],nullptr,0);
+context->CSSetConstantBuffers(0,1,&g_sharpen_constants);
+context->CSSetShaderResources(0,1,&inB);
+context->CSSetUnorderedAccessViews(0,1,&vbWrite[i&1],nullptr);
+context->Dispatch((vbW+7)/8,(vbH+7)/8,1);
+ID3D11UnorderedAccessView* nilB=nullptr;
+context->CSSetUnorderedAccessViews(0,1,&nilB,nullptr);}
+context->CSSetShaderResources(4,1,&vbRead[0]);context->CSSetSamplers(0,1,&vbSampler);}
+context->CSSetShader(g_sharpen_shader, nullptr, 0);
 	context->CSSetConstantBuffers(0, 1, &g_sharpen_constants);
 	context->CSSetShaderResources(0, 1, &g_unsharpened_srv);
 ID3D11ShaderResourceView* extra[]={views[1],views[0],views[3]};context->CSSetShaderResources(1,3,extra);
@@ -1483,7 +1562,7 @@ void draw_settings(effect_runtime *)
 		set_jitter_mode(mode);
 		save_settings();
 	}
-ImGui::TextUnformatted("Ventura Bay Enhanced 0.3 EXP");
+ImGui::TextUnformatted("Ventura Bay Enhanced 0.4 EXP");
 if(ImGui::SliderFloat("Mountain Morning",&fx[19],0,1,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Cool shadows",&fx[20],0,2,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Warm highlights",&fx[21],0,2,"%.2f"))save_settings();
@@ -1496,7 +1575,8 @@ if(ImGui::SliderFloat("Reflection guard",&fx[7],0,1,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Velocity rejection",&fx[8],0,2,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Depth rejection",&fx[9],0,2,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Bloom threshold",&fx[10],0,4,"%.2f"))save_settings();
-if(ImGui::SliderFloat("Bloom radius",&fx[11],1,12,"%.2f"))save_settings();
+if(vbFailed)ImGui::TextUnformatted("Bloom unavailable: initialization failed");
+if(ImGui::SliderFloat("Bloom radius",&fx[11],1,32,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Contrast",&fx[12],0.5,1.5,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Saturation",&fx[13],0,2,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Temperature",&fx[14],-1,1,"%.2f"))save_settings();
@@ -1564,7 +1644,7 @@ void on_destroy_device(device *device)
 	g_chain_active = false;
 	release(g_unsharpened_srv);
 	release(g_unsharpened);
-	release(g_sharpen_constants);
+	vbFree();release(g_sharpen_constants);
 	release(g_sharpen_shader);
 	g_sharpen_failed = false;
 	release(g_clean_state);
