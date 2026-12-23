@@ -102,7 +102,7 @@ bool g_ngx_failed = false;
 
 bool g_enabled = true;
 int g_jitter_mode = 0;
-float fx[19]={0,0,0,0,0,0,0,0,1,1,.8f,4,1,1,0,0,0,.55f,0};
+float fx[27]={0,0,0,0,0,0,0,0,1,1,.8f,4,1,1,0,0,0,.55f,0,0,1,1,1,.35f,1.07f,.25f,1};
 float g_sharpness = 0.0f;
 bool g_hotkeys = true;
 constexpr int kJitterModes = 5;
@@ -385,7 +385,7 @@ void current_jitter(float &x, float &y)
 // DLSS has no sharpening of its own any more, so this is AMD's RCAS filter run on
 // the DLSS output, in a reversibly tonemapped space because the image is HDR.
 const char kSharpenSource[] = R"(
-cbuffer Constants : register(b0){float Sharpness,shutter,ca,lens,ev,bloom,quality,debugMV,guard,vr,dr,threshold,radius,contrast,sat,temp,roll,vig,startEdge,film;};
+cbuffer Constants : register(b0){float Sharpness,shutter,ca,lens,ev,bloom,quality,debugMV,guard,vr,dr,threshold,radius,contrast,sat,temp,roll,vig,startEdge,film,mtn,coolV,warmV,greenV,vStart,vSoft,flank,mContrast;};
 Texture2D<float4> RawScene:register(t3);
 Texture2D<float2> MV:register(t1);
 Texture2D<float> Z:register(t2);
@@ -429,12 +429,14 @@ int2 ms,ds;MV.GetDimensions(ms.x,ms.y);Z.GetDimensions(ds.x,ds.y);
 float2 v=MV.Load(int3(int2(uv*ms),0))*float2(-.5,.5)*size;
 if(debugMV>.5){Target[p]=float4(saturate(.5+v/64),saturate(length(v)/48),1);return;}
 if(shutter>0 && length(v)*shutter>1){
+float flankMask=flank*(1-smoothstep(.025,.085,abs(abs(uv.x-.5)-.095)))*(1-smoothstep(.055,.16,abs(uv.y-.735)));
 float z=Z.Load(int3(int2(uv*ds),0));float2 span=v*min(shutter,48/max(length(v),.001));
 float3 acc=rgb;float w=1;int taps=quality>.5?16:8;
 [loop]for(int i=0;i<taps;i++){
 int2 q=clamp(p+int2(round(span*((i+.5)/taps-.5))),int2(0,0),size-1);
 float2 u=(q+.5)/size;float2 vv=MV.Load(int3(int2(u*ms),0))*float2(-.5,.5)*size;
 float zz=Z.Load(int3(int2(u*ds),0));float k=saturate(1-vr*length(vv-v)/(2+.65*length(v)))*saturate(1-dr*abs(zz-z)/(.0001+.25*abs(z)));
+k*=1-flankMask*saturate(length(vv-v)/4+abs(zz-z)/(.0001+.08*abs(z)));
 k*=1-guard*saturate(abs(lumV(Source[q].rgb)-lumV(rgb))/(.15+lumV(rgb)));
 acc+=Source.Load(int3(q,0)).rgb*k;w+=k;}rgb=acc/w;}
 if(guard>0){
@@ -459,9 +461,16 @@ rgb=(rgb+glow*bloom/max(wt,.001))*exp2(ev);
 rgb*=float3(1+.15*temp,1,1-.15*temp);
 rgb=max(0,lerp(lumV(rgb).xxx,rgb,sat));
 if(contrast!=1)rgb=.18*pow(rgb/.18,contrast);
-rgb*=1-vig*smoothstep(.35,1.42,length(radial));
+rgb*=1-vig*smoothstep(vStart,vStart+vSoft,length(radial));
 rgb/=1+roll*max(0,lumV(rgb)-.6);
 if(film>0){float3 x=rgb;rgb=lerp(rgb,(x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),film);}
+if(mtn>0){
+float scV=1+max(rgb.r,max(rgb.g,rgb.b));float3 mc=rgb/scV;
+float my=lumV(mc);float shaped=saturate(my+.14*mContrast*(my-.5)*4*my*(1-my));
+float3 mg=mc*(shaped/max(my,.0001));
+mg*=lerp(1+coolV*float3(-.09,-.03,.045),1+warmV*float3(.035,.015,-.035),smoothstep(.2,.78,my));
+float ml=lumV(mg);float gr=smoothstep(.015,.25,mc.g-max(mc.r,mc.b));
+rgb=lerp(rgb,scV*saturate(lerp(ml.xxx,mg,.91-.13*greenV*gr)),mtn);}
 Target[p]=float4(max(rgb,0),1);
 }
 )";
@@ -482,7 +491,7 @@ bool prepare_sharpen(const D3D11_TEXTURE2D_DESC &output_desc)
 		release(errors);
 
 		D3D11_BUFFER_DESC buffer = {};
-buffer.ByteWidth=80;
+buffer.ByteWidth=112;
 		buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 		if (SUCCEEDED(hr))
 			hr = g_device->CreateBuffer(&buffer, nullptr, &g_sharpen_constants);
@@ -524,7 +533,7 @@ buffer.ByteWidth=80;
 
 void sharpen(ID3D11DeviceContext *context, ID3D11UnorderedAccessView *target, ID3D11ShaderResourceView **views)
 {
-const float constants[20]={g_sharpness,fx[0],fx[1],fx[2],fx[3],fx[4],fx[5],fx[6],fx[7],fx[8],fx[9],fx[10],fx[11],fx[12],fx[13],fx[14],fx[15],fx[16],fx[17],fx[18]};
+const float constants[28]={g_sharpness,fx[0],fx[1],fx[2],fx[3],fx[4],fx[5],fx[6],fx[7],fx[8],fx[9],fx[10],fx[11],fx[12],fx[13],fx[14],fx[15],fx[16],fx[17],fx[18],fx[19],fx[20],fx[21],fx[22],fx[23],fx[24],fx[25],fx[26]};
 	context->ClearState();
 	context->UpdateSubresource(g_sharpen_constants, 0, nullptr, constants, 0, 0);
 	context->CSSetShader(g_sharpen_shader, nullptr, 0);
@@ -728,7 +737,7 @@ bool run_dlaa(ID3D11DeviceContext1 *context, const UINT *dof_groups)
 			ID3D11UnorderedAccessView *target_uav = scene != nullptr ? scene->uav : uavs[2];
 			D3D11_TEXTURE2D_DESC output_desc;
 			static_cast<ID3D11Texture2D *>(target)->GetDesc(&output_desc);
-const bool sharpening=(g_sharpness>0||fx[0]||fx[1]||fx[2]||fx[3]||fx[4]||fx[6]||fx[7]||fx[12]!=1||fx[13]!=1||fx[14]||fx[15]||fx[16]||fx[18])&&prepare_sharpen(output_desc);
+const bool sharpening=(g_sharpness>0||fx[0]||fx[1]||fx[2]||fx[3]||fx[4]||fx[6]||fx[7]||fx[12]!=1||fx[13]!=1||fx[14]||fx[15]||fx[16]||fx[18]||fx[19])&&prepare_sharpen(output_desc);
 			eval.Feature.pInOutput = sharpening ? g_unsharpened : target;
 			eval.pInDepth = depth;
 			eval.pInMotionVectors = velocity;
@@ -1349,6 +1358,14 @@ reshade::set_config_value(nullptr,"NFS16DLSS","Exposure EV",fx[3]);
 reshade::set_config_value(nullptr,"NFS16DLSS","Added bloom",fx[4]);
 reshade::set_config_value(nullptr,"NFS16DLSS","Quality 16 taps",fx[5]);
 reshade::set_config_value(nullptr,"NFS16DLSS","Velocity debug",fx[6]);
+reshade::set_config_value(nullptr,"NFS16DLSS","Mountain Morning",fx[19]);
+reshade::set_config_value(nullptr,"NFS16DLSS","Cool shadows",fx[20]);
+reshade::set_config_value(nullptr,"NFS16DLSS","Warm highlights",fx[21]);
+reshade::set_config_value(nullptr,"NFS16DLSS","Muted greens",fx[22]);
+reshade::set_config_value(nullptr,"NFS16DLSS","Vignette start",fx[23]);
+reshade::set_config_value(nullptr,"NFS16DLSS","Vignette softness",fx[24]);
+reshade::set_config_value(nullptr,"NFS16DLSS","Lower flank rejection",fx[25]);
+reshade::set_config_value(nullptr,"NFS16DLSS","Mountain contrast",fx[26]);
 reshade::set_config_value(nullptr,"NFS16DLSS","Reflection guard",fx[7]);
 reshade::set_config_value(nullptr,"NFS16DLSS","Velocity rejection",fx[8]);
 reshade::set_config_value(nullptr,"NFS16DLSS","Depth rejection",fx[9]);
@@ -1466,7 +1483,15 @@ void draw_settings(effect_runtime *)
 		set_jitter_mode(mode);
 		save_settings();
 	}
-ImGui::TextUnformatted("Ventura Bay Enhanced 0.2 EXP");
+ImGui::TextUnformatted("Ventura Bay Enhanced 0.3 EXP");
+if(ImGui::SliderFloat("Mountain Morning",&fx[19],0,1,"%.2f"))save_settings();
+if(ImGui::SliderFloat("Cool shadows",&fx[20],0,2,"%.2f"))save_settings();
+if(ImGui::SliderFloat("Warm highlights",&fx[21],0,2,"%.2f"))save_settings();
+if(ImGui::SliderFloat("Muted greens",&fx[22],0,2,"%.2f"))save_settings();
+if(ImGui::SliderFloat("Vignette start",&fx[23],0,1,"%.2f"))save_settings();
+if(ImGui::SliderFloat("Vignette softness",&fx[24],0.1,1.5,"%.2f"))save_settings();
+if(ImGui::SliderFloat("Lower flank rejection",&fx[25],0,1,"%.2f"))save_settings();
+if(ImGui::SliderFloat("Mountain contrast",&fx[26],0,2,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Reflection guard",&fx[7],0,1,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Velocity rejection",&fx[8],0,2,"%.2f"))save_settings();
 if(ImGui::SliderFloat("Depth rejection",&fx[9],0,2,"%.2f"))save_settings();
@@ -1575,6 +1600,14 @@ reshade::get_config_value(nullptr,"NFS16DLSS","Exposure EV",fx[3]);
 reshade::get_config_value(nullptr,"NFS16DLSS","Added bloom",fx[4]);
 reshade::get_config_value(nullptr,"NFS16DLSS","Quality 16 taps",fx[5]);
 reshade::get_config_value(nullptr,"NFS16DLSS","Velocity debug",fx[6]);
+reshade::get_config_value(nullptr,"NFS16DLSS","Mountain Morning",fx[19]);
+reshade::get_config_value(nullptr,"NFS16DLSS","Cool shadows",fx[20]);
+reshade::get_config_value(nullptr,"NFS16DLSS","Warm highlights",fx[21]);
+reshade::get_config_value(nullptr,"NFS16DLSS","Muted greens",fx[22]);
+reshade::get_config_value(nullptr,"NFS16DLSS","Vignette start",fx[23]);
+reshade::get_config_value(nullptr,"NFS16DLSS","Vignette softness",fx[24]);
+reshade::get_config_value(nullptr,"NFS16DLSS","Lower flank rejection",fx[25]);
+reshade::get_config_value(nullptr,"NFS16DLSS","Mountain contrast",fx[26]);
 reshade::get_config_value(nullptr,"NFS16DLSS","Reflection guard",fx[7]);
 reshade::get_config_value(nullptr,"NFS16DLSS","Velocity rejection",fx[8]);
 reshade::get_config_value(nullptr,"NFS16DLSS","Depth rejection",fx[9]);
