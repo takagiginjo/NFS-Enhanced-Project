@@ -1,27 +1,45 @@
 # Need for Speed Enhanced
 
-PC graphics mods for Need for Speed. **Choose a game below** to open its source branch. These are separate builds, not a single installer. Experimental branches may differ from published packages.
+## Introduction
 
-## Supported games and development builds
+A collection of individual Frostbite and other NFS graphics mods focusing on vehicle-aware motion blur and optional temporal anti-aliasing/lens effects.
 
-| Game | Graphics enhancements |
+| Supported game | Graphics enhancements |
 | --- | --- |
-| [The Run](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/the-run-vmb2) | Vector motion blur follows camera and vehicle movement. Lens experiments add defocus and edge color separation. |
-| [Rivals](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/rivals-unleashed-hybrid) | Combines adaptive blur with tone mapping, haze and lens controls. Temporal filtering and bloom remain experimental. |
-| [Need for Speed (2015)](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/nfs2015-probe) | Experimental DLAA and motion reconstruction for night driving. Watch for trails on reflections and artifacts against the sky. |
-| [Payback](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/payback-enhanced-vmb2) | Camera and object motion blur with adaptive rejection to reduce trails behind vehicles. Defocus softens the image separately. |
-| [Heat](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/heat-enhanced-vmb2) | Replaces native motion blur with a velocity-based shutter. Compare blur length and rejection during high-speed turns. |
-| [Hot Pursuit Remastered](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/hpr-adaptive-vmb2) | Adaptive vector blur targets streaking on thin roadside details such as fences. Related builds include DLAA and sharpening adjustments. |
+| [The Run](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/the-run-vmb2) | Vector motion blur, independent CA/defocus; experimental AO and lens work. |
+| [Rivals](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/rivals-unleashed-hybrid) | Unleashed Hybrid: 8/16 VMB, native DLAA, AgX/GT7 tone mapping, atmosphere filters, bloom, haze, vignette, CA and lens softness. |
+| [Need for Speed (2015)](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/nfs2015-probe) | Experimental DLAA, velocity reconstruction, lens and grading experiments; reflection/sky artifacts still under investigation. |
+| [Payback](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/payback-enhanced-vmb2) | Camera/object VMB, adaptive rejection, independent defocus. |
+| [Heat](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/heat-enhanced-vmb2) | Velocity-based shutter and adaptive rejection. |
+| [Hot Pursuit Remastered](https://github.com/takagiginjo/NFS-Enhanced-Project/tree/experiment/hpr-adaptive-vmb2) | VMB with fence/thin-geometry protection experiments, DLAA and lens/sharpening controls on related builds. |
 
-## Choosing a build
+Features vary by branch and build; successful compilation does not imply in-game validation. Experimental effects may need adjustment or fallback to native rendering.
 
-Check the selected branch for requirements, then open [Actions](https://github.com/takagiginjo/NFS-Enhanced-Project/actions) and match the workflow and branch to your game. A successful run may have a downloadable artifact. Do not mix files from different titles.
+## How to install
 
-**Vector motion blur** uses motion vectors to blur moving objects independently of camera movement. Rejection limits how much neighboring surfaces bleed into each other. Where available, start with **Performance (8 samples)** and compare **Quality (16 samples)** on the same scene.
+1. Back up your existing mod files and configuration. Close the game.
+2. Download the package for your exact game and branch from [Releases](../../releases) or a successful [Actions build](../../actions). Extract the archive; do not install probe/debug artifacts.
+3. Install [ReShade 6.8 with full add-on support](https://github.com/crosire/reshade/releases/tag/v6.8.0), where the selected package requires it. Only use add-ons where permitted (offline/single-player recommended).
+4. Follow the game's package instructions for the exact directory. Remove previous versions of the same addon; preserve any required companion folders and DLLs. Only install the game-specific binary.
+5. Launch and open the ReShade overlay (Home by default). Verify that the mod's panel appears before enabling effects.
 
-To compare builds, drive the same route and watch the car outline, fences and reflections. The older Heat notes below describe that version only.
+An RTX GPU and a compatible separately obtained NVIDIA runtime are required for DLSS/DLAA, where offered; they are not requirements for standalone effects unless the selected build specifically says so.
+
+Rivals Hybrid is a matched package: install its ReShade addon with the matching `dinput8.dll` OR `RivalsUnleashed.asi` with a compatible ASI loader, not both. See [Hybrid instructions](https://github.com/takagiginjo/NFS-Enhanced-Project/blob/rivals-unleashed-hybrid/HYBRID.md). For other titles, keep only the intended title's addon beside its executable.
+
+## Menus and sliders
+
+Motion blur: shutter, intensity, quality and rejection. DLAA/DLSS where offered. Lens/grade: CA, defocus, bloom, vignette and atmosphere where available. Rivals splits DLAA, VMB and Grading & atmosphere into separate sections. Start with neutral lens settings and the lower sample preset where offered.
+
+## Acknowledgements
+
+Thanks to the original Need for Speed Rivals Unleashed project and contributors; its source/license notices are preserved in the Hybrid branch. See the [Shader References](https://github.com/takagiginjo/Shader-References) repository for cross-game VMB lineage.
+
+Thanks to [crosire and the ReShade contributors](https://github.com/crosire/reshade) and the maintainers of the underlying SDKs. Custom rendering and testing by the Enhanced project, with AI-assisted development. All upstream credits and license notices remain applicable. Unofficial community mods.
 
 ---
+
+## Previous build notes
 
 ## Historical build notes
 
