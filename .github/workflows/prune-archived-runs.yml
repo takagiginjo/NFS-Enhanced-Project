@@ -1,0 +1,51 @@
+name: Retain three archived game-branch runs
+on:
+  push:
+    branches: [maintenance/release-archive-20261225]
+    paths: ['.github/workflows/prune-archived-runs.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLAN: '[{"branch":"experiment/heat-enhanced-vmb2","sha":"335cf1e55cb05c3ec603408c8301498c290123b8","artifacts":[{"id":17254837544,"name":"NFSHeat-Enhanced-alpha-0.1","size":31326006,"expired":false,"run":50360883753}],"title":"heat enhanced vmb2"},{"branch":"experiment/hpr-adaptive-vmb2","sha":"0db8bd651f8bd7b377fd0685cd1b06c18ebbf4ed","artifacts":[{"id":17424625627,"name":"HPR-Adaptive-VMB2-experimental","size":42775,"expired":false,"run":50769797716}],"title":"hpr adaptive vmb2"},{"branch":"experiment/payback-enhanced-vmb2","sha":"eb0656a36c69096dc1a776c15c44271911f7bb44","artifacts":[{"id":17256396170,"name":"NFSPayback-Enhanced-SDR-alpha-0.7.2","size":31118162,"expired":false,"run":50361108765}],"title":"payback enhanced vmb2"},{"branch":"experiment/the-run-vmb2","sha":"32b980bef35298015a6387e8a4259ebeee3a8dde","artifacts":[{"id":17434095047,"name":"TheRunEnhanced-VMB2-experimental-x86","size":239437,"expired":false,"run":50790845279}],"title":"the run vmb2"},{"branch":"rivals-unleashed-hybrid","sha":"b7b075377faad5f4e6d1ac0c52f52dcf9f08c228","artifacts":[{"id":17591311531,"name":"Rivals-Hybrid-036-TAA-Capture-Fallback-EXP-ASI","size":2296657,"expired":false,"run":51162579434}],"title":"rivals unleashed hybrid"}]'
+    steps:
+      - name: Verify release assets before pruning old runs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, json, subprocess, re, urllib.parse
+          repo=os.environ['GITHUB_REPOSITORY']
+          plans=json.loads(os.environ['PLAN'])
+          def gh(*args): return subprocess.check_output(['gh',*args])
+          def info(*args): return json.loads(gh(*args))
+          for p in plans:
+              tag='enhanced-'+re.sub(r'[^a-zA-Z0-9-]','-',p['branch'])+'-'+p['sha'][:7]
+              release=info('release','view',tag,'--repo',repo,'--json','assets,url')
+              expected={a['name']+'.zip' for a in p['artifacts']}
+              if not expected.issubset({a['name'] for a in release['assets'] if a.get('size',0)>0}):
+                  print('Skip branch: release assets not verified:',p['branch'])
+                  continue
+              branch=urllib.parse.quote(p['branch'],safe='')
+              all_runs=[]
+              for page in range(1,11):
+                  data=info('api',f'/repos/{repo}/actions/runs?branch={branch}&per_page=100&page={page}')
+                  runs=data['workflow_runs']
+                  all_runs.extend(runs)
+                  if len(runs)<100: break
+              completed=sorted([r for r in all_runs if r['head_branch']==p['branch'] and r['status']=='completed' and r['event'] in ('push','workflow_dispatch')],key=lambda r:(r['created_at'],r['id']),reverse=True)
+              keep={r['id'] for r in completed[:3]} | {a['run'] for a in p['artifacts']}
+              deleted=0
+              for r in completed:
+                  if r['id'] in keep: continue
+                  current=info('api',f'/repos/{repo}/actions/runs/{r["id"]}')
+                  if current['status']!='completed' or current['head_branch']!=p['branch']: continue
+                  subprocess.run(['gh','api','--method','DELETE',f'/repos/{repo}/actions/runs/{r["id"]}'],check=True)
+                  deleted+=1
+              print(f'PRUNED {p["branch"]}: removed {deleted}; retained {len(keep)} completed run IDs including archived build',flush=True)
+          PY
