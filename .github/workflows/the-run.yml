@@ -5,6 +5,7 @@ on:
     branches: [the-run-enhanced]
     paths:
       - 'src/games/nfstr/**'
+      - 'shaders/**'
       - '.github/workflows/the-run.yml'
 permissions:
   contents: read
