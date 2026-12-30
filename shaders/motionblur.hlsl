@@ -105,30 +105,24 @@ float4 RemakeBlur(float2 p,float3 center) {
  float d0=Depth.Load(int3(dp,0)).x;
  float3 sum=0;float weight=0;float nominal=0;
  float rejection=saturate(REJECTION/100.0);
- float2 rawCenter=raw*localVelocityScale*screenSize*float2(0.25,-0.25);
  [loop] for(int i=0;i<n;i++){
   float t=(float(i)+0.5+jitter)/float(n)-0.5;
   float2 tap=clamp(p+delta*t,float2(0.5,0.5),float2(cw,ch)-0.5);
   float shutter=lerp(1.0,0.55+0.45*cos(3.14159265*t),rejection);
   nominal+=shutter;
   float w=shutter;
-  float boundary=0.0;
   [branch] if(REJECTION>0.0){
    int2 q=clamp(int2(tap.x*horizontalScale,tap.y),int2(0,0),int2(dw,dh)-1);
    float d=Depth.Load(int3(q,0)).x;
-   // Heat depth units are not UE centimetres. Use symmetric relative depth
-   // separation until foreground direction/linearization is verified.
-   float edge=smoothstep(0.08,0.4,abs(d-d0)/max(0.1,max(abs(d),abs(d0))));
-   int2 vq=clamp(int2(tap.x*horizontalScale,tap.y),int2(0,0),int2(vw,vh)-1);
-   float2 neighbor=Velocity.Load(int3(vq,0)).xy*localVelocityScale*screenSize*float2(0.25,-0.25);
-   float mvEdge=smoothstep(0.30,0.95,length(neighbor-rawCenter)/max(2.0,max(length(neighbor),length(rawCenter))));
-   boundary=max(edge*0.75,mvEdge*0.85);
-   float keep=1.0-boundary;
-   w*=lerp(1.0,max(0.005,keep*keep),rejection);
+   // Match the game's stock MB depth rejection curve exactly:
+   // accept = 1 - smoothstep(threshold * 0.5, threshold, abs(tapDepth-centerDepth)).
+   // Keep VMB's shutter profile, but do not add a second velocity-edge test.
+   const float stockDepthRejection = 0.003;
+   float accept = 1.0 - smoothstep(stockDepthRejection * 0.5, stockDepthRejection, abs(d-d0));
+   w *= lerp(1.0, accept, rejection);
   }
   float3 linearColor=RemakeColor(tap,hi);
-  float3 pointColor=Color.Load(int3(clamp(int2(tap),int2(0,0),hi),0)).rgb;
-  sum+=lerp(linearColor,pointColor,rejection*smoothstep(0.15,0.65,boundary))*w;weight+=w;
+  sum+=linearColor*w;weight+=w;
  }
  float3 filtered=weight>1e-5?sum/weight:center;
  float coverage=lerp(1.0,saturate(weight/max(2.0,nominal*0.30)),rejection);
