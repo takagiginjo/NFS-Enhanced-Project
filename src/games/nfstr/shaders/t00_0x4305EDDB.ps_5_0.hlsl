@@ -76,12 +76,21 @@ void main(
   r0.x = depthTexture.Sample(depthTexture_s, v1.xy).x;
   r0.x = HexDOF_Params.x * r0.x + HexDOF_Params.y;
   r0.x = max(HexDOF_Params.w, r0.x);
-  r0.x = saturate(abs(r0.x) * HexDOF_Params.z + -HexDOF_Params2.x);
+  r0.x = saturate((abs(r0.x) * HexDOF_Params.z - (HexDOF_Params2.x + SI.dof_focus)) * SI.dof_range);
   r0.x *= SI.dof;
   r0.yzw = blurTexture.Sample(blurTexture_s, v1.xy).xyz;
   r1.xyz = EnhancedScene(mainTexture, mainTexture_s, v1.xy).xyz;
   r0.yzw = -r1.xyz + r0.yzw;
   r0.xyz = r0.xxx * r0.yzw + r1.xyz;
+
+  // Peripheral lens blur: reuse the game's native blurred scene, with a radial
+  // mask independent of depth-of-field so the image center remains readable.
+  float2 peripheralUV = (v1.xy - 0.5) * 2.0;
+  float peripheralRadius = length(peripheralUV);
+  float peripheralMask = smoothstep(SI.peripheral_radius, 1.414214, peripheralRadius);
+  peripheralMask = pow(saturate(peripheralMask), max(SI.peripheral_falloff, 0.001));
+  peripheralMask *= saturate(SI.peripheral_blur);
+  r0.xyz = lerp(r0.xyz, blurTexture.Sample(blurTexture_s, v1.xy).xyz, peripheralMask);
 
   // Bloom
   r1.xyzw = mainTexture2.Sample(mainTexture2_s, v1.xy).xyzw;
