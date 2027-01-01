@@ -27,6 +27,11 @@ struct ShaderInjectData {
   float saturation;
   float contrast;
   float dof;
+  float dof_focus;
+  float dof_range;
+  float peripheral_blur;
+  float peripheral_radius;
+  float peripheral_falloff;
   float lut_strength;
   float tint;
   float ao_strength;
