@@ -147,8 +147,38 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .key = "dof", .binding = &shader_injection.dof,
-        .default_value = 1.0f, .label = "Depth of Field", .section = "Enhanced",
-        .tooltip = "Native DOF blend", .min = 0.0f, .max = 1.0f,
+        .default_value = 1.0f, .label = "Depth of Field Strength", .section = "Enhanced",
+        .tooltip = "Strength of the game's native depth-aware DOF blur.", .min = 0.0f, .max = 1.0f,
+        .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "dof_focus", .binding = &shader_injection.dof_focus,
+        .default_value = 0.0f, .label = "DOF Focus Bias", .section = "Enhanced",
+        .tooltip = "Shifts the native depth-of-field focus threshold. Use small adjustments to tune distant scenery.", .min = -0.25f, .max = 0.25f,
+        .format = "%.3f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "dof_range", .binding = &shader_injection.dof_range,
+        .default_value = 1.0f, .label = "DOF Focus Range", .section = "Enhanced",
+        .tooltip = "Controls how quickly the native depth-of-field blur ramps in around the focus threshold.", .min = 0.25f, .max = 4.0f,
+        .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "peripheral_blur", .binding = &shader_injection.peripheral_blur,
+        .default_value = 0.0f, .label = "Peripheral Lens Blur", .section = "Enhanced",
+        .tooltip = "Blends the game's native blurred scene toward the outer edges while keeping the center clear.", .min = 0.0f, .max = 1.0f,
+        .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "peripheral_radius", .binding = &shader_injection.peripheral_radius,
+        .default_value = 0.72f, .label = "Peripheral Blur Radius", .section = "Enhanced",
+        .tooltip = "Distance from the image center where peripheral blur begins. Larger values keep more of the image sharp.", .min = 0.35f, .max = 1.35f,
+        .format = "%.2f",
+    },
+    new renodx::utils::settings::Setting{
+        .key = "peripheral_falloff", .binding = &shader_injection.peripheral_falloff,
+        .default_value = 1.75f, .label = "Peripheral Blur Falloff", .section = "Enhanced",
+        .tooltip = "Controls how gradually peripheral blur builds toward the corners.", .min = 0.5f, .max = 4.0f,
         .format = "%.2f",
     },
     new renodx::utils::settings::Setting{
